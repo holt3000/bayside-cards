@@ -1421,7 +1421,8 @@ window.customCards.push({ type: 'tv-remote-panel', name: 'TV Remote Panel', desc
         .dh { display:flex; align-items:baseline; gap:8px; margin-bottom:9px; }
         .dh b { font-size:18px; font-weight:800; } .dh span { font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
         .day .list { margin-top:0; gap:9px; } .day .ev { font-size:14px; } .day .ev .tm { font-size:12px; min-width:50px; }
-        .day .none { margin:0; }`;
+        .day .none { margin:0; }
+        .day .ev { align-items:start; } .day .ev .nm { white-space:normal; overflow:visible; overflow-wrap:break-word; } .day .ev .tm { line-height:inherit; }`;
       if (lay === 'agenda') {
         const days = [];
         for (let i = 0; i < this._days(); i++) {
