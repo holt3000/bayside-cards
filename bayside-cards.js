@@ -3013,7 +3013,7 @@ customElements.whenDefined('cast-music-panel').then(() => {
         const playLiked = () => { const p = liked(this._c); if (p) this._call('script', 'sonos_play_playlist', { media_id: p.media_id, media_type: p.media_type || 'playlist', speaker: m }); };
         this.dispatchEvent(new CustomEvent('haptic', { bubbles: true, composed: true, detail: 'light' }));
         switch (b.dataset.bnp) {
-          case 'art': if (!loaded) playLiked(); else this._np(true); break;
+          case 'art': if (!loaded && !(s.state === 'playing' && this._tvish(s))) playLiked(); else this._np(true); break;
           case 'np': this._np(true); break;
           case 'npx': this._np(false); break;
           case 'pp': if (loaded) this._call('media_player', 'media_play_pause', { entity_id: m }); else playLiked(); break;
@@ -3052,11 +3052,17 @@ customElements.whenDefined('cast-music-panel').then(() => {
     const playing = s.state === 'playing';
     const loaded = (playing || s.state === 'paused') && at.media_title && !this._tvish(s);
     const tv = playing && this._tvish(s);
-    const pic = loaded && at.entity_picture ? at.entity_picture : '';
+    const tvi = tv && window.__bayTv ? window.__bayTv(this._h, m) : null; // what the TV in the same room is showing
+    const pic = loaded && at.entity_picture ? at.entity_picture : tvi && tvi.pic ? tvi.pic : '';
+    if (med && tvi) {
+      const a0 = med.querySelector('.art'); const t0 = med.querySelector('.title'); const r0 = med.querySelector('.artist');
+      if (a0) { a0.classList.remove('empty', 'ph'); a0.style.backgroundImage = tvi.pic ? `url('${tvi.pic.replace(/'/g, '%27')}')` : ''; if (tvi.pic) a0.innerHTML = ''; }
+      if (t0) t0.textContent = tvi.title; if (r0) r0.textContent = tvi.sub;
+    }
     if (med) med.style.setProperty('--np-art', pic ? `url('${pic.replace(/'/g, '%27')}')` : 'none');
     const label = (playing && !tv ? 'Now playing' : tv ? 'TV audio' : s.state === 'paused' && loaded ? 'Paused' : 'Nothing playing') + ' · ' + where;
     const html = `<div class="ba" data-bnp="art" style="${pic ? `background-image:url('${esc(pic)}')` : ''}">${pic ? '' : '<ha-icon icon="mdi:music"></ha-icon>'}</div>
-      <div class="bt" data-bnp="np"><div class="bl">${esc(label)}</div><div class="bn">${esc(loaded ? at.media_title : 'Play Liked Songs')}</div><div class="bar2">${esc(loaded ? (at.media_artist || '') : 'Tap play or pick a playlist')}</div></div>
+      <div class="bt" data-bnp="np"><div class="bl">${esc(label)}</div><div class="bn">${esc(loaded ? at.media_title : tvi ? tvi.title : 'Play Liked Songs')}</div><div class="bar2">${esc(loaded ? (at.media_artist || '') : tvi ? tvi.sub : 'Tap play or pick a playlist')}</div></div>
       <div class="bc"><button class="sh ${at.shuffle ? 'on' : ''}" data-bnp="sh"><ha-icon icon="mdi:shuffle-variant"></ha-icon></button><button data-bnp="prev"><ha-icon icon="mdi:skip-previous"></ha-icon></button><button class="pp" data-bnp="pp"><ha-icon icon="${playing && loaded ? 'mdi:pause' : 'mdi:play'}"></ha-icon></button><button data-bnp="next"><ha-icon icon="mdi:skip-next"></ha-icon></button></div>`;
     let bar = wrap.querySelector(':scope > .bnp');
     if (!bar) { bar = document.createElement('div'); bar.className = 'bnp'; wrap.appendChild(bar); }
@@ -3064,6 +3070,56 @@ customElements.whenDefined('cast-music-panel').then(() => {
     return r;
   };
 });
+
+// ───────── TV audio on a Sonos: find what the TV in the same room is showing (its artwork, title and app), so the
+// home screen square and the music pop-up show that instead of a blank "TV audio".
+(() => {
+  if (window.__bayTv) return;
+  const areaOf = (h, id) => { const e = h.entities && h.entities[id]; if (!e) return null; return e.area_id || (e.device_id && h.devices && h.devices[e.device_id] && h.devices[e.device_id].area_id) || null; };
+  const APP = { 'org.pbskids.video': 'PBS Kids', 'com.google.android.youtube.tv': 'YouTube', 'com.netflix.ninja': 'Netflix', 'com.disney.disneyplus': 'Disney+', 'com.plexapp.android': 'Plex',
+    'com.amazon.amazonvideo.livingroom': 'Prime Video', 'com.google.android.youtube.tvunplugged': 'YouTube TV', 'com.hulu.livingroomplus': 'Hulu', 'com.wbd.stream': 'HBO Max', 'com.peacocktv.peacockandroid': 'Peacock' };
+  const app = (a) => { if (!a) return ''; if (APP[a]) return APP[a]; return /\s/.test(a) || !/\./.test(a) ? a : ''; };
+  const cache = new WeakMap();
+  window.__bayTvCands = (h, sp) => {
+    let per = cache.get(h.states); if (!per) { per = {}; cache.set(h.states, per); }
+    if (per[sp]) return per[sp];
+    const ar = areaOf(h, sp);
+    return (per[sp] = ar ? Object.keys(h.states).filter((id) => id.startsWith('media_player.') && id !== sp && areaOf(h, id) === ar) : []);
+  };
+  window.__bayTv = (h, sp) => {
+    let best = null; let bs = 0;
+    window.__bayTvCands(h, sp).forEach((id) => {
+      const s = h.states[id]; if (!s) return; const A = s.attributes;
+      if (!['playing', 'paused', 'on'].includes(s.state) || A.group_members || A.source === 'TV' || A.source === 'Music Assistant Queue') return;
+      let n = s.state === 'playing' ? 3 : s.state === 'paused' ? 2 : 1;
+      if (A.entity_picture) n += 4; if (A.media_title) n += 2; if (app(A.app_name)) n += 1;
+      if (n > bs) { bs = n; best = s; }
+    });
+    if (!best || bs < 2) return null;
+    const A = best.attributes; const ap = app(A.app_name);
+    return { entity: best.entity_id, pic: A.entity_picture || '', title: A.media_title || ap || 'TV audio',
+      sub: [A.media_series_title || A.media_artist, ap].filter((x, i, l) => x && l.indexOf(x) === i && x !== (A.media_title || ap)).join(' · ') || A.friendly_name || '' };
+  };
+  customElements.whenDefined('bayside-media').then(() => {
+    const C = customElements.get('bayside-media');
+    if (C.prototype.__bayTvArt) return;
+    C.prototype.__bayTvArt = true;
+    const oW = C.prototype._watch; const oR = C.prototype._render;
+    C.prototype._watch = function () { const w = oW.call(this); const m = this._main && this._main(); return m && m.entity && this._h ? w.concat(window.__bayTvCands(this._h, m.entity)) : w; };
+    C.prototype._render = function (...x) {
+      const r = oR.apply(this, x);
+      const m = this._main(); const s = this._h && this._st(m.entity);
+      if (!s || s.state !== 'playing' || !(s.attributes.media_title === 'TV' || s.attributes.source === 'TV')) return r;
+      const t = window.__bayTv(this._h, m.entity); if (!t) return r;
+      const sq = this.shadowRoot.querySelector('.sq'); if (!sq) return r;
+      if (t.pic) { sq.classList.remove('empty'); sq.style.backgroundImage = `url('${t.pic.replace(/'/g, '%27')}')`; const ic = sq.querySelector('.bg-ic'); if (ic) ic.remove(); }
+      const ti = sq.querySelector('.ti'); const ar = sq.querySelector('.ar');
+      if (ti) ti.textContent = t.title; if (ar) ar.textContent = t.sub || 'TV audio';
+      return r;
+    };
+  });
+})();
+
 }
 
 // ════════════════════════════════════════ Bayside patches, part 2
