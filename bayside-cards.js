@@ -467,7 +467,7 @@ class CastWeatherPanel extends HTMLElement {
     this._c = Object.assign({
       weather: 'weather.pirateweather',
       panel_entity: 'input_boolean.weather_panel_open',
-      station: 'sensor.neal_s_weather_',
+      station: '', // a personal weather station's sensor prefix, e.g. 'sensor.my_station_'
       icons: 'https://bmcdn.nl/assets/weather-icons/v2.0/fill/',
     }, c || {});
     this._day = this._day || 0;
