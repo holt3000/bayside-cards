@@ -2169,8 +2169,8 @@ window.customCards.push({ type: 'tv-remote-panel', name: 'TV Remote Panel', desc
           if (tag !== 'bayside-recipe-panel' || !this.shadowRoot) return;
           const st = (id) => (this._h && this._h.states[id] || {}).state;
           this.toggleAttribute('night', st('binary_sensor.dashboard_night') === 'on' || st('input_boolean.halloween_theme') === 'on');
-          // every recipe here is a dinner, so the "Dinner" tag says nothing
-          this.shadowRoot.querySelectorAll('.left .tag').forEach((t) => { if (/^dinners?$/i.test(t.textContent.trim())) t.remove(); });
+          // no recipe tags under tonight's dinner; the filter buttons below cover them
+          const tg = this.shadowRoot.querySelector('.left .tags'); if (tg) tg.remove();
           const done = this.shadowRoot.querySelector('.acts .go.done');
           if (done && !done.__bay) { done.__bay = true; done.innerHTML = '<ha-icon icon="mdi:close-circle-outline"></ha-icon>Clear tonight'; }
           const go = this.shadowRoot.querySelector('.acts .go:not(.done)');
