@@ -3506,3 +3506,2229 @@ customElements.whenDefined('bayside-today').then(() => {
   customElements.define('bayside-points', Points);
 })();
 }
+
+// ════════════════════════════════════════ Cast dashboard extras: Halloween palette, clock, calendar and recipe touches (cast-clock)
+{
+// Seasonal palette override for the cast panels (music, recipes, weather).
+// Active while input_boolean.halloween_theme is on.
+(() => {
+  const HW = { bg: '#211a29', tile: '#3a2f45', text: '#f7eee2', muted: '#c4b3cf', red: '#e0731f', gold: '#8cff32', sh: '#0c0910', line: 'rgba(255,255,255,0.18)', rain: '#7fb2e5' };
+  ['cast-music-panel', 'cast-recipe-panel', 'cast-weather-panel'].forEach((tag) => {
+    customElements.whenDefined(tag).then(() => {
+      const C = customElements.get(tag);
+      if (!C || C.prototype.__hw) return;
+      const orig = C.prototype._pal;
+      C.prototype._pal = function () {
+        const h = this._h && this._h.states['input_boolean.halloween_theme'];
+        if (h && h.state === 'on') { const base = orig.call(this); return Object.assign({}, base, HW); }
+        return orig.call(this);
+      };
+      C.prototype.__hw = true;
+    });
+  });
+})();
+
+// Music panel tweaks:
+// - room around the speaker grid so the selected tile's lifted border and hard shadow are not clipped
+// - no speakers / hide buttons on the home-screen player (tap the artwork to open the panel, swipe to hide)
+// - home-screen player: top of the artwork lines up with the top of the Vacuum tab, the player
+//   fills down to the bottom of the screen, and the artwork shrinks when the title needs two lines
+// - minus / plus buttons either side of the volume slider (5% steps)
+(() => {
+  const TAB_TOP = (h) => h / 2 - 230; // same as the right-edge tabs: top: calc(50% - 230px)
+  const BOTTOM_GAP = 18;
+  const FIX = '.grid { padding: 10px 16px 16px 10px; } .right { overflow: visible !important; } .ctrls button.spk { display: none !important; }'
+    + ' :host([compact]) .media { justify-content: flex-start !important; box-sizing: border-box; }'
+    + ' :host([compact]) .art { flex: 1 1 0 !important; min-height: 0 !important; height: auto !important; width: auto !important; max-width: 100% !important; aspect-ratio: 1 / 1; }'
+    + ' :host([compact]) .where { margin-top: 14px !important; }'
+    + ' .vol { gap: 10px !important; } .vol .vb { flex: 0 0 auto; width: 42px; height: 42px; border-radius: 50%; background: var(--tile); color: var(--text); display: flex; align-items: center; justify-content: center; --mdc-icon-size: 24px; padding: 0; }'
+    + ' .vol .vb:active { background: var(--gold); color: #1e1e1e; } :host([compact]) .vol .vn { display: none; }';
+  const apply = (el) => {
+    const r = el.shadowRoot;
+    if (!r) return;
+    if (!r.getElementById('fx')) { const s = document.createElement('style'); s.id = 'fx'; s.textContent = FIX; r.appendChild(s); }
+    const vol = r.querySelector('.vol');
+    if (vol && !vol.querySelector('.vb') && el._main) {
+      const ent = el._main();
+      const range = vol.querySelector('input[type=range]');
+      const mk = (act, icon) => { const b = document.createElement('button'); b.className = 'vb'; b.dataset.act = act; b.dataset.ent = ent; b.innerHTML = `<ha-icon icon="${icon}"></ha-icon>`; return b; };
+      if (range) { range.before(mk('vdn', 'mdi:minus')); range.after(mk('vup', 'mdi:plus')); }
+    }
+  };
+  const place = (el) => {
+    const compact = el._c && (el._c.mode || 'full') !== 'full';
+    el.toggleAttribute('compact', !!compact);
+    if (!compact || !el.isConnected) return;
+    const media = el.shadowRoot && el.shadowRoot.querySelector('.media');
+    if (!media) return;
+    const H = window.innerHeight;
+    const target = TAB_TOP(H);
+    const prev = el.__dy || 0;
+    const top = el.getBoundingClientRect().top - prev; // position without our shift
+    if (!top && !el.getBoundingClientRect().height) return;
+    const dy = Math.round(target - top);
+    if (dy !== prev) { el.style.transform = `translateY(${dy}px)`; el.__dy = dy; }
+    const h = Math.max(240, Math.round(H - target - BOTTOM_GAP));
+    if (media.style.height !== h + 'px') media.style.height = h + 'px';
+  };
+  customElements.whenDefined('cast-music-panel').then(() => {
+    const C = customElements.get('cast-music-panel');
+    if (!C || C.prototype.__fx) return;
+    const orig = C.prototype._render;
+    C.prototype._render = function () {
+      orig.call(this); apply(this); place(this);
+      if (!this.__fxr) { this.__fxr = true; window.addEventListener('resize', () => place(this)); requestAnimationFrame(() => place(this)); setTimeout(() => place(this), 600); }
+    };
+    C.prototype.__fx = true;
+    const walk = (root) => root.querySelectorAll('*').forEach((n) => { if (n.tagName === 'CAST-MUSIC-PANEL') { apply(n); place(n); } if (n.shadowRoot) walk(n.shadowRoot); });
+    try { walk(document); } catch (e) {}
+  });
+})();
+
+// Week planner calendar: show "72°" instead of "72 °F" next to each day, plus rain line items.
+(() => {
+  const fix = (root) => {
+    root.querySelectorAll('.temperature span').forEach((s) => {
+      const w = document.createTreeWalker(s, NodeFilter.SHOW_TEXT);
+      let n; while ((n = w.nextNode())) { if (/\s*°[FC]/.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace(/\s*°[FC]/g, '°'); }
+    });
+  };
+  // Rain line item at the top of each day that has a >=30% chance of rain (from input_text.rain_days,
+  // written hourly by automation.rain_outlook_rain_cover_alert): {"YYYY-MM-DD": [firstHour, lastHour, peak%]}
+  const fmtH = (h) => { h = ((h % 24) + 24) % 24; return (h % 12 || 12) + (h < 12 ? ' AM' : ' PM'); };
+  const rain = (r) => {
+    const h = document.querySelector('home-assistant'); const st = h && h.hass && h.hass.states['input_text.rain_days'];
+    let days = {}; try { days = JSON.parse(st ? st.state : '{}') || {}; } catch (e) {}
+    r.querySelectorAll('.day').forEach((d) => {
+      const key = `${d.dataset.year}-${String(d.dataset.month).padStart(2, '0')}-${String(d.dataset.date).padStart(2, '0')}`;
+      const v = days[key], ev = d.querySelector('.events'); if (!ev) return;
+      let el = ev.querySelector(':scope > .rainx');
+      if (!v) { if (el) el.remove(); return; }
+      const time = v[0] <= 0 && v[1] >= 23 ? 'All day' : v[0] === v[1] ? fmtH(v[0]) : `${fmtH(v[0])} – ${fmtH(v[1] + 1)}`;
+      const sig = time + v[2];
+      if (el && el.dataset.sig === sig && ev.firstElementChild === el) return;
+      if (!el) { el = document.createElement('div'); el.className = 'event rainx'; el.style.setProperty('--border-color', '#5b9bd5'); }
+      el.dataset.sig = sig;
+      el.innerHTML = `<div class="inner"><div class="time">${time}</div><div class="title" style="display:flex;align-items:center;gap:8px;"><ha-icon icon="mdi:umbrella" style="--mdc-icon-size:26px;color:#5b9bd5;display:flex"></ha-icon>Rain · ${v[2]}%</div></div>`;
+      ev.insertBefore(el, ev.firstChild);
+    });
+  };
+  const roots = new Set();
+  // Quiet days (2 events or fewer): fill the empty space under the events with that day's forecast.
+  const ICO = 'https://bmcdn.nl/assets/weather-icons/v2.0/fill/';
+  const ICOMAP = { 'clear-night': 'clear-night', cloudy: 'cloudy', exceptional: 'not-available', fog: 'fog-day', hail: 'hail', lightning: 'thunderstorms', 'lightning-rainy': 'thunderstorms-rain', partlycloudy: 'partly-cloudy-day', pouring: 'extreme-rain', rainy: 'rain', snowy: 'snow', 'snowy-rainy': 'sleet', sunny: 'clear-day', windy: 'wind', 'windy-variant': 'wind' };
+  const COND = { 'clear-night': 'Clear', cloudy: 'Cloudy', exceptional: 'Unusual', fog: 'Foggy', hail: 'Hail', lightning: 'Lightning', 'lightning-rainy': 'Storms', partlycloudy: 'Partly cloudy', pouring: 'Heavy rain', rainy: 'Rain', snowy: 'Snow', 'snowy-rainy': 'Sleet', sunny: 'Sunny', windy: 'Windy', 'windy-variant': 'Windy' };
+  let daily = null; let hourly = null; let subs = false;
+  const subDaily = () => {
+    const h = document.querySelector('home-assistant'); const hs = h && h.hass; if (subs || !hs || !hs.connection) return;
+    subs = true;
+    hs.connection.subscribeMessage((m) => { daily = (m && m.forecast) || []; roots.forEach((r) => fill(r)); }, { type: 'weather/subscribe_forecast', entity_id: 'weather.forecast_home', forecast_type: 'daily' });
+    hs.connection.subscribeMessage((m) => { hourly = (m && m.forecast) || []; roots.forEach((r) => fill(r)); }, { type: 'weather/subscribe_forecast', entity_id: 'weather.pirateweather', forecast_type: 'hourly' });
+  };
+  const tm = (iso) => { if (!iso) return ''; const d = new Date(iso); let h = d.getHours(); const m = String(d.getMinutes()).padStart(2, '0'); return (h % 12 || 12) + ':' + m + (h < 12 ? 'a' : 'p'); };
+  const ymd = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+  const HOURS = [8, 11, 14, 17, 20];
+  const hl = (h) => (h % 12 || 12) + (h < 12 ? 'a' : 'p');
+  // Quiet days (2 events or fewer): a kid fun card rising from the bottom of the screen — jokes and animal facts, new ones every 2 minutes.
+  const FUN = [
+    ['j', 'What do you call a sleeping dinosaur?', 'A dino-snore!'],
+    ['f', 'Octopuses have three hearts and blue blood.'],
+    ['j', 'Why did the cookie go to the doctor?', 'It felt crummy.'],
+    ['f', 'A group of flamingos is called a flamboyance.'],
+    ['j', 'What do you call a bear with no teeth?', 'A gummy bear!'],
+    ['f', 'Sea otters hold hands while they sleep so they don\'t drift apart.'],
+    ['j', 'Why are fish so smart?', 'They live in schools.'],
+    ['f', 'A snail can sleep for three years.'],
+    ['j', 'What do you call a cow with no legs?', 'Ground beef!'],
+    ['f', 'Cows have best friends and get sad when they\'re apart.'],
+    ['j', 'Why did the banana go to the doctor?', 'It wasn\'t peeling well.'],
+    ['f', 'A blue whale\'s heart is as big as a small car.'],
+    ['j', 'What has ears but cannot hear?', 'A cornfield!'],
+    ['f', 'Kangaroos can\'t walk backwards.'],
+    ['j', 'Why can\'t a T. rex clap?', 'Its arms are too short!'],
+    ['f', 'Butterflies taste with their feet.'],
+    ['j', 'What do you call a dog magician?', 'A labracadabrador!'],
+    ['f', 'Elephants are the only animals that can\'t jump.'],
+    ['j', 'Why did the teddy bear skip dessert?', 'It was already stuffed.'],
+    ['f', 'A shrimp\'s heart is in its head.'],
+    ['j', 'What do you call a fish with no eyes?', 'A fsh!'],
+    ['f', 'Penguins give pebbles to the penguin they like.'],
+    ['j', 'How do you make an octopus laugh?', 'With ten-tickles!'],
+    ['f', 'Sloths can hold their breath longer than dolphins.'],
+    ['j', 'Why did the scarecrow win an award?', 'He was outstanding in his field.'],
+    ['f', 'Hummingbirds are the only birds that can fly backwards.'],
+    ['j', 'What does a cloud wear under its shorts?', 'Thunderwear!'],
+    ['f', 'A cheetah can go from 0 to 60 mph in three seconds.'],
+    ['j', 'What did the ocean say to the beach?', 'Nothing, it just waved.'],
+    ['f', 'Dolphins give each other names using whistles.'],
+    ['j', 'Why do bees have sticky hair?', 'They use honeycombs!'],
+    ['f', 'A giraffe\'s tongue is purple and as long as your arm.'],
+    ['j', 'What kind of tree fits in your hand?', 'A palm tree!'],
+    ['f', 'Owls can turn their heads almost all the way around.'],
+    ['j', 'What do you call a pig that does karate?', 'A pork chop!'],
+    ['f', 'Starfish don\'t have brains — or blood.'],
+    ['j', 'Why did the egg hide?', 'It was a little chicken.'],
+    ['f', 'Frogs drink water through their skin.'],
+    ['j', 'What do you call cheese that isn\'t yours?', 'Nacho cheese!'],
+    ['f', 'A tiger\'s skin is striped, not just its fur.'],
+    ['j', 'What\'s a shark\'s favorite sandwich?', 'Peanut butter and jellyfish!'],
+    ['f', 'Pelicans can hold 3 gallons of water in their beaks.'],
+    ['j', 'Why did the math book look sad?', 'It had too many problems.'],
+    ['f', 'Gray whales swim down the California coast every winter on their way to Mexico.'],
+    ['j', 'What do you call a sleeping bull?', 'A bulldozer!'],
+    ['f', 'Koalas sleep up to 22 hours a day.'],
+    ['j', 'Where do sheep get haircuts?', 'At the baa-baa shop!'],
+    ['f', 'An ostrich\'s eye is bigger than its brain.'],
+    ['j', 'What did one plate say to the other?', 'Dinner is on me!'],
+    ['f', 'Bats always turn left when they fly out of a cave.'],
+  ];
+  // Quiet stretch on the calendar: a solid bar slides up from the bottom of the screen (like the timer drops from the top)
+  // into the empty space under the events, cycling through a few bits of house info every 10 seconds.
+  const nth = (y, m, wd, n) => { const d = new Date(y, m, 1); d.setDate(1 + ((wd - d.getDay() + 7) % 7) + (n - 1) * 7); return d; };
+  const HOL = (y) => [[new Date(y, 0, 1), 'New Year\'s Day', 'mdi:party-popper'], [new Date(y, 1, 14), 'Valentine\'s Day', 'mdi:heart'], [new Date(y, 2, 17), 'St. Patrick\'s Day', 'mdi:clover'],
+    [new Date(y, 6, 4), 'the Fourth of July', 'mdi:firework'], [new Date(y, 9, 31), 'Halloween', 'mdi:halloween'], [nth(y, 10, 4, 4), 'Thanksgiving', 'mdi:turkey'], [new Date(y, 11, 25), 'Christmas', 'mdi:pine-tree']];
+  const LISTS = [['todo.grocery', 'Grocery'], ['todo.costco', 'Costco'], ['todo.target', 'Target'], ['todo.tjs', 'Trader Joe\'s']];
+  const slides = (hs) => {
+    const out = []; const now = new Date(); const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    HOL(now.getFullYear()).concat(HOL(now.getFullYear() + 1)).filter((h) => h[0] > t0).sort((a, b) => a[0] - b[0]).slice(0, 2).forEach((up) => {
+      const n = Math.round((up[0] - t0) / 864e5); out.push({ i: up[2], k: 'Countdown', v: n === 1 ? 'Tomorrow' : `${n} days`, s: n === 1 ? `is ${up[1]}` : `until ${up[1]}` }); });
+    void LISTS;
+    const sun = hs.states['sun.sun'];
+    if (sun) { const up2 = sun.state === 'above_horizon'; const t = new Date(up2 ? sun.attributes.next_setting : sun.attributes.next_rising);
+      const s = t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); out.push({ i: up2 ? 'mdi:weather-sunset-down' : 'mdi:weather-sunset-up', k: up2 ? 'Sunset' : 'Sunrise', v: s.replace(/\s?[AP]M$/i, ''), s: up2 ? 'tonight' : (t.getDate() === now.getDate() ? 'this morning' : 'tomorrow morning') }); }
+    const ye = new Date(now.getFullYear() + 1, 0, 1); const left = Math.round((ye - t0) / 864e5) - 1;
+    out.push({ i: 'mdi:calendar-range', k: `${now.getFullYear()}`, v: `${left} days`, s: `left in the year` });
+    return out;
+  };
+  let bn = null; let bi = 0;
+  const bdraw = () => {
+    const hs = document.querySelector('home-assistant').hass; if (!bn || !hs) return;
+    const ss = slides(hs); if (!ss.length) return; const x = ss[bi % ss.length];
+    const sig = JSON.stringify(x); if (bn.dataset.sig === sig) return; bn.dataset.sig = sig;
+    const body = bn.querySelector('.b');
+    body.classList.remove('in'); void body.offsetWidth;
+    body.innerHTML = `<ha-icon icon="${x.i}"></ha-icon><div class="t"><div class="k">${x.k}</div><div class="v">${x.v}<span class="s">${x.s}</span></div></div>`;
+    body.classList.add('in');
+  };
+  // Days with nothing on the calendar get a silly all-day entry instead of "No events" (same one all day, picked from the date).
+  const LAZY = ['Do absolutely nothing', 'Be lazy all day', 'Pajamas: all day', 'Professional couch testing', 'Nap (championship round)', 'Build a blanket fort', 'Snack o\'clock, all day',
+    'Stare at the ocean', 'Nothing. Glorious nothing.', 'Pancakes, then chaos', 'Find the TV remote', 'Hide from responsibilities', 'Beach? Maybe. Nap? Definitely.',
+    'Leftovers & loafing', 'Official do-nothing day', 'Couch potato practice', 'Absolutely no plans', 'Wear sweatpants, ignore emails', 'Lounge like a sea lion', 'Dance party in the kitchen'];
+  const fill = (r) => {
+    r.querySelectorAll('.dayfx, #cast-banner').forEach((e) => e.remove());
+    r.querySelectorAll('.day').forEach((d) => {
+      const ev = d.querySelector('.events'); if (!ev) return;
+      const n = ev.querySelectorAll(':scope > .event:not(.rainx):not(.funx)').length;
+      let el = ev.querySelector(':scope > .funx'); const none = ev.querySelector(':scope > .none');
+      if (n) { if (el) el.remove(); if (none) none.style.display = ''; return; }
+      const key = `${d.dataset.year}-${d.dataset.month}-${d.dataset.date}`; let h = 7; for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+      const t = LAZY[h % LAZY.length];
+      if (none && none.style.display !== 'none') none.style.display = 'none';
+      if (el && el.dataset.sig === t) return;
+      if (!el) { el = document.createElement('div'); el.className = 'event funx'; el.style.setProperty('--border-color', '#a7b59a'); ev.appendChild(el); }
+      el.dataset.sig = t;
+      el.innerHTML = `<div class="inner"><div class="time">All day</div><div class="title">${t}</div></div>`;
+    });
+  };
+  // eslint-disable-next-line no-unused-vars
+  const fillBanner = (r) => {
+    r.querySelectorAll('.dayfx').forEach((e) => e.remove());
+    const card = r.querySelector('ha-card'); if (!card || !location.pathname.endsWith('/purple-sage-wide')) { if (bn) bn.style.display = 'none'; return; }
+    const cr = card.getBoundingClientRect(); if (!cr.width || !card.isConnected) return;
+    const H = 150;
+    if (!bn) {
+      bn = document.createElement('div'); bn.id = 'cast-banner';
+      bn.innerHTML = `<style>
+          #cast-banner { position:absolute; z-index:3; box-sizing:border-box; height:${H}px; padding:0 40px; width:max-content; min-width:560px; justify-content:center; transform:translateX(-50%); display:flex; align-items:center; background:var(--bn-bg); color:#1e1e1e; font-family:Lexend, sans-serif; box-shadow:0 -12px 16px -10px rgba(0,0,0,.40); animation:bnup .4s ease-out; }
+          @keyframes bnup { from { transform:translate(-50%,100%); } to { transform:translate(-50%,0); } }
+          #cast-banner .b { display:flex; align-items:center; gap:22px; --mdc-icon-size:64px; }
+          #cast-banner .b ha-icon { opacity:.8; }
+          #cast-banner .b.in { animation:bnin .5s ease-out; }
+          @keyframes bnin { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+          #cast-banner .k { font-size:15px; font-weight:800; letter-spacing:.1em; text-transform:uppercase; opacity:.75; }
+          #cast-banner .v { font-size:60px; font-weight:700; letter-spacing:-.02em; line-height:1.05; white-space:nowrap; }
+          #cast-banner .s { font-size:24px; font-weight:600; letter-spacing:0; margin-left:14px; opacity:.75; }
+        </style><div class="b"></div>`;
+      setInterval(() => { bi++; bdraw(); }, 10000);
+    }
+    // Sits in the card, below the day columns, pushed down so its bottom meets the bottom of the screen.
+    const host = r.querySelector('.card-content') || card;
+    if (bn.parentNode !== host) host.appendChild(bn);
+    if (card.style.getPropertyValue('overflow') !== 'visible') card.style.setProperty('overflow', 'visible', 'important');
+    if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+    // Span the widest run of side-by-side days whose events end above the bar.
+    const lim = window.innerHeight - H - 24; let best = null; let run = null;
+    r.querySelectorAll('.day').forEach((d) => {
+      const ev = d.querySelector('.events'); const dr = d.getBoundingClientRect();
+      if (ev && ev.getBoundingClientRect().bottom < lim) { run = run ? { l: run.l, r: dr.right } : { l: dr.left, r: dr.right }; if (!best || run.r - run.l > best.r - best.l) best = run; }
+      else run = null;
+    });
+    if (!best || best.r - best.l < 480) { bn.style.display = 'none'; return; }
+    const hr = host.getBoundingClientRect();
+    // Content-width bar (like the timer), centred under the quiet days.
+    const pos = [Math.round((best.l + best.r) / 2 - hr.left), Math.round(window.innerHeight - H - hr.top)];
+    if (bn.style.left !== pos[0] + 'px') bn.style.left = pos[0] + 'px';
+    if (bn.style.top !== pos[1] + 'px') bn.style.top = pos[1] + 'px';
+    bn.style.maxWidth = Math.round(best.r - best.l) + 'px';
+    const hs0 = document.querySelector('home-assistant').hass; const on = (id) => hs0 && hs0.states[id] && hs0.states[id].state === 'on';
+    const bg = on('input_boolean.halloween_theme') ? '#8cff32' : on('binary_sensor.dashboard_night') ? '#93a582' : '#a7b59a'; // same sage as the timer
+    bn.style.setProperty('--bn-bg', bg);
+    if (bn.style.display === 'none') { bn.style.display = ''; bn.style.animation = 'none'; void bn.offsetWidth; bn.style.animation = ''; }
+    bdraw();
+  };
+  // eslint-disable-next-line no-unused-vars
+  const fillFun = (r) => {
+    const card = r.querySelector('ha-card');
+    const now = Date.now(); const slot = Math.floor(now / 120000);
+    let k = 0;
+    r.querySelectorAll('.day').forEach((d) => {
+      const ev = d.querySelector('.events'); if (!ev) return;
+      const n = ev.querySelectorAll(':scope > .event:not(.rainx)').length;
+      let el = d.querySelector(':scope > .dayfx'); const col = k++;
+      if (n > 2) { if (el) el.remove(); return; }
+      const it = FUN[((slot * 7) + col * 13) % FUN.length]; const joke = it[0] === 'j';
+      const sig = it[1];
+      if (!el || el.dataset.sig !== sig) {
+        if (!el) { el = document.createElement('div'); el.className = 'dayfx'; d.appendChild(el); }
+        el.dataset.sig = sig;
+        el.innerHTML = `<style>
+            .dayfx { box-sizing:border-box; height:236px; padding:16px 16px 14px; background:color-mix(in srgb, currentColor 8%, transparent); border-radius:6px 6px 0 0; color:var(--d-text, inherit); font-family:Lexend, sans-serif; display:flex; flex-direction:column; gap:10px; overflow:hidden; }
+            .dayfx .k { display:flex; align-items:center; gap:6px; font-size:13px; font-weight:800; letter-spacing:.12em; text-transform:uppercase; color:var(--fx-acc); --mdc-icon-size:20px; }
+            .dayfx .q { font-size:21px; font-weight:700; line-height:1.25; }
+            .dayfx .a { font-size:20px; font-weight:800; line-height:1.25; color:var(--fx-acc); opacity:0; transform:translateY(6px); animation:fxrv .6s ease-out 6s forwards; }
+            @keyframes fxrv { to { opacity:1; transform:none; } }
+          </style>
+          <div class="k"><ha-icon icon="${joke ? 'mdi:emoticon-lol-outline' : 'mdi:paw'}"></ha-icon>${joke ? 'Joke' : 'Animal fact'}</div>
+          <div class="q">${it[1]}</div>${joke ? `<div class="a">${it[2]}</div>` : ''}`;
+        el.style.setProperty('--fx-acc', joke ? '#c0392b' : '#3f8f7a');
+      }
+      // A tab rising from the bottom edge of the screen, so the cards line up across days; hide if the events leave no room.
+      if (card && card.style.getPropertyValue('overflow') !== 'visible') card.style.setProperty('overflow', 'visible', 'important');
+      el.style.display = ''; const cur = parseFloat(el.style.marginTop) || 0; const top0 = el.getBoundingClientRect().top - cur;
+      const mt = Math.floor(window.innerHeight - 236 - top0);
+      if (mt < 10) { el.style.display = 'none'; el.style.marginTop = '0px'; }
+      else { const v = mt + 'px'; if (el.style.marginTop !== v) el.style.marginTop = v; }
+    });
+  };
+  // eslint-disable-next-line no-unused-vars
+  const fillWx = (r) => {
+    subDaily(); if (!daily) return;
+    const card = r.querySelector('ha-card'); const cb = card ? card.getBoundingClientRect().bottom : 0;
+    const now = new Date();
+    const evs = r.querySelector('.event:not(.rainx)'); const bg = evs ? getComputedStyle(evs).backgroundColor : 'rgba(255,255,255,.9)';
+    r.querySelectorAll('.day').forEach((d) => {
+      const ev = d.querySelector('.events'); if (!ev) return;
+      const n = ev.querySelectorAll(':scope > .event:not(.rainx)').length;
+      const key = `${d.dataset.year}-${String(d.dataset.month).padStart(2, '0')}-${String(d.dataset.date).padStart(2, '0')}`;
+      let el = d.querySelector(':scope > .dayfx');
+      // Today: the next five 2-hour slots. Other days: 8a, 11a, 2p, 5p, 8p. Always five rows, so every box is the same height.
+      let hrs;
+      if (key === ymd(now)) { const h0 = new Date(now); h0.setMinutes(0, 0, 0); hrs = (hourly || []).filter((x) => { const t = new Date(x.datetime); return t > h0 && Math.round((t - h0) / 3600e3) % 2 === 1; }).slice(0, 5); }
+      else hrs = (hourly || []).filter((x) => { const t = new Date(x.datetime); return ymd(t) === key && HOURS.includes(t.getHours()); });
+      if (n > 2 || hrs.length < 5) { if (el) el.remove(); return; }
+      const hrow = hrs.map((x) => { const t = new Date(x.datetime); const hh = t.getHours(); const p = Math.round(x.precipitation_probability || 0); const night = hh >= 18 || hh < 6;
+        const ic = night && x.condition === 'partlycloudy' ? 'partly-cloudy-night' : night && x.condition === 'sunny' ? 'clear-night' : (ICOMAP[x.condition] || 'not-available');
+        return `<div class="h"><span class="hh">${hl(hh)}</span><img src="${ICO}${ic}.svg" alt=""><b>${Math.round(x.temperature)}°</b><span class="hp">${p >= 20 ? '☂ ' + p + '%' : ''}</span></div>`; }).join('');
+      const sig = [bg, hrow].join('|');
+      if (!el || el.dataset.sig !== sig) {
+        if (!el) { el = document.createElement('div'); el.className = 'dayfx'; d.appendChild(el); }
+        el.dataset.sig = sig;
+        el.innerHTML = `<style>
+            .dayfx { box-sizing:border-box; height:236px; padding:12px 14px 14px; background:color-mix(in srgb, currentColor 8%, transparent); border-radius:6px 6px 0 0; color:var(--d-text, inherit); font-family:Lexend, sans-serif; display:flex; flex-direction:column; justify-content:space-between; }
+            .dayfx .h { display:grid; grid-template-columns:38px 36px 1fr auto; align-items:center; gap:8px; font-size:19px; height:40px; }
+            .dayfx .h img { width:36px; height:36px; }
+            .dayfx .h b { font-weight:700; }
+            .dayfx .hh { font-size:16px; font-weight:600; color:var(--d-muted, inherit); opacity:.75; }
+            .dayfx .hp { font-size:14px; font-weight:700; color:#5b9bd5; }
+          </style>${hrow}`;
+      }
+      el.style.setProperty('--fx-bg', bg);
+      // A tab rising from the bottom edge of the screen, so the boxes line up across days; hide if the events leave no room.
+      el.style.display = ''; const cur = parseFloat(el.style.marginTop) || 0; const top0 = el.getBoundingClientRect().top - cur;
+      if (card && card.style.getPropertyValue('overflow') !== 'visible') card.style.setProperty('overflow', 'visible', 'important');
+      const mt = Math.floor(window.innerHeight - 236 - top0);
+      if (mt < 10) { el.style.display = 'none'; el.style.marginTop = '0px'; }
+      else { el.style.display = ''; const v = mt + 'px'; if (el.style.marginTop !== v) el.style.marginTop = v; }
+    });
+  };
+  // eslint-disable-next-line no-unused-vars
+  const fillOld = (r) => {
+    subDaily(); if (!daily) return;
+    const hs = document.querySelector('home-assistant').hass; const sun = hs && hs.states['sun.sun'];
+    const card = r.querySelector('ha-card'); const cb = card ? card.getBoundingClientRect().bottom : 0;
+    const now = new Date();
+    r.querySelectorAll('.day').forEach((d) => {
+      const ev = d.querySelector('.events'); if (!ev) return;
+      const n = ev.querySelectorAll(':scope > .event:not(.rainx)').length;
+      const key = `${d.dataset.year}-${String(d.dataset.month).padStart(2, '0')}-${String(d.dataset.date).padStart(2, '0')}`;
+      const f = daily.find((x) => ymd(new Date(x.datetime)) === key);
+      let el = d.querySelector(':scope > .dayfx');
+      if (n > 2 || !f) { if (el) el.remove(); return; }
+      const today = key === ymd(now);
+      const rainP = f.precipitation_probability != null ? Math.round(f.precipitation_probability) : null;
+      const wind = f.wind_speed != null ? Math.round(f.wind_speed) : null;
+      const hrs = (hourly || []).filter((x) => { const t = new Date(x.datetime); return ymd(t) === key && HOURS.includes(t.getHours()) && t > new Date(now.getTime() - 3600e3); });
+      const hrow = hrs.map((x) => { const t = new Date(x.datetime); const p = Math.round(x.precipitation_probability || 0);
+        return `<div class="h"><span class="hh">${hl(t.getHours())}</span><img src="${ICO}${(t.getHours() >= 18 || t.getHours() < 6) && x.condition === 'partlycloudy' ? 'partly-cloudy-night' : x.condition === 'sunny' && t.getHours() >= 18 ? 'clear-night' : (ICOMAP[x.condition] || 'not-available')}.svg" alt=""><b>${Math.round(x.temperature)}°</b><span class="hp">${p >= 20 ? '☂ ' + p + '%' : ''}</span></div>`; }).join('');
+      const sunRow = today && sun ? `<div class="r"><span><b>↑</b> ${tm(sun.attributes.next_rising)}</span><span><b>↓</b> ${tm(sun.attributes.next_setting)}</span></div>` : '';
+      const sig = [f.condition, f.temperature, f.templow, rainP, wind, n, sunRow, hrow].join('|');
+      if (!el || el.dataset.sig !== sig) {
+        if (!el) { el = document.createElement('div'); el.className = 'dayfx'; d.appendChild(el); }
+        el.dataset.sig = sig;
+        el.innerHTML = `<style>
+            .dayfx { box-sizing:border-box; margin:12px 0 4px; padding:10px 12px; border:1px solid var(--d-border, rgba(0,0,0,.15)); color:var(--d-text, inherit); font-family:Lexend, sans-serif; display:flex; flex-direction:column; align-items:stretch; justify-content:space-evenly; gap:8px; text-align:center; }
+            .dayfx .top { display:flex; flex-direction:column; align-items:center; gap:2px; }
+            .dayfx .top img { width:84px; height:84px; margin:-8px 0 -8px; }
+            .dayfx .c { font-size:18px; font-weight:700; }
+            .dayfx .t { font-size:30px; font-weight:800; letter-spacing:-.02em; line-height:1.1; }
+            .dayfx .t small { font-size:22px; font-weight:600; color:var(--d-muted, inherit); margin-left:6px; }
+            .dayfx .hs { display:flex; flex-direction:column; gap:2px; border-top:1px solid var(--d-border, rgba(0,0,0,.15)); border-bottom:1px solid var(--d-border, rgba(0,0,0,.15)); padding:6px 0; }
+            .dayfx .h { display:grid; grid-template-columns:36px 32px 1fr auto; align-items:center; gap:6px; font-size:17px; text-align:left; height:32px; }
+            .dayfx .h img { width:32px; height:32px; }
+            .dayfx .hh { font-weight:700; color:var(--d-muted, inherit); }
+            .dayfx .hp { font-size:14px; font-weight:700; color:#5b9bd5; }
+            .dayfx .r { display:flex; gap:16px; justify-content:center; font-size:16px; font-weight:600; color:var(--d-muted, inherit); }
+            .dayfx .r b { color:var(--d-text, inherit); }
+          </style>
+          <div class="top"><img src="${ICO}${ICOMAP[f.condition] || 'not-available'}.svg" alt="">
+          <div class="c">${COND[f.condition] || f.condition || ''}</div>
+          <div class="t">${f.temperature != null ? Math.round(f.temperature) + '°' : ''}${f.templow != null ? `<small>${Math.round(f.templow)}°</small>` : ''}</div></div>
+          ${hrow ? `<div class="hs">${hrow}</div>` : ''}
+          <div class="r">${rainP != null ? `<span>☂ ${rainP}%</span>` : ''}${wind != null ? `<span>≋ ${wind} mph</span>` : ''}</div>
+          ${sunRow}`;
+      }
+      // Stretch the forecast down to the bottom of the calendar so quiet days don't look empty.
+      if (cb) { const want = Math.max(0, Math.floor(cb - el.getBoundingClientRect().top - 16)); const mh = want + 'px'; if (el.style.minHeight !== mh) el.style.minHeight = mh; }
+    });
+  };
+  const hook = (el) => {
+    const r = el.shadowRoot; if (!r || el.__unitHook) return;
+    el.__unitHook = true; roots.add(r); fix(r); rain(r); fill(r);
+    let busy = false;
+    new MutationObserver(() => { if (busy) return; busy = true; fix(r); rain(r); fill(r); busy = false; }).observe(r, { subtree: true, childList: true, characterData: true });
+  };
+  setInterval(() => roots.forEach((r) => { rain(r); fill(r); }), 60000);
+  const scan = () => {
+    const walk = (root) => root.querySelectorAll('*').forEach((n) => { if (n.tagName === 'WEEK-PLANNER-CARD') hook(n); if (n.shadowRoot) walk(n.shadowRoot); });
+    try { walk(document); } catch (e) {}
+  };
+  customElements.whenDefined('week-planner-card').then(() => { scan(); setInterval(scan, 5000); });
+})();
+
+// Simple Lexend clock for the cast dashboard: h:mm, updates every few seconds.
+class CastClock extends HTMLElement {
+  setConfig(c) { this._c = Object.assign({ size: '165px', weight: 700, color: 'var(--d-text, inherit)', font: 'Lexend, sans-serif', line_height: '1', letter_spacing: '-0.03em' }, c || {}); this._draw(); }
+  set hass(h) { this._h = h; }
+  getCardSize() { return 3; }
+  connectedCallback() { this._draw(); this._t = setInterval(() => this._tick(), 5000); }
+  disconnectedCallback() { clearInterval(this._t); }
+  _draw() {
+    if (!this._c) return;
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    const c = this._c;
+    this.shadowRoot.innerHTML = `<style>:host{display:block}.t{font-family:${c.font};font-size:${c.size};font-weight:${c.weight};color:${c.color};line-height:${c.line_height};letter-spacing:${c.letter_spacing};white-space:nowrap;font-variant-numeric:tabular-nums}</style><div class="t"></div>`;
+    this._tick();
+  }
+  _tick() {
+    const el = this.shadowRoot && this.shadowRoot.querySelector('.t'); if (!el) return;
+    const d = new Date(); let h = d.getHours() % 12 || 12;
+    const s = h + ':' + String(d.getMinutes()).padStart(2, '0');
+    if (el.textContent !== s) el.textContent = s;
+  }
+}
+if (!customElements.get('cast-clock')) customElements.define('cast-clock', CastClock);
+
+// Tap "Tonight's dinner is …" on the cast view → open the recipes pop-up straight to tonight's full recipe.
+(() => {
+  if (window.__dinnerTap) return; window.__dinnerTap = true;
+  const hass = () => { const h = document.querySelector('home-assistant'); return h && h.hass; };
+  window.addEventListener('click', (e) => {
+    if (!location.pathname.endsWith('/purple-sage-wide')) return;
+    const path = e.composedPath();
+    const hit = path.some((n) => n && n.tagName === 'HUI-MARKDOWN-CARD') && path.some((n) => n && n.nodeType === 1 && /Tonight.s dinner/i.test(n.textContent || ''));
+    if (!hit) return;
+    const h = hass(); if (!h) return;
+    window.__openTonight = Date.now();
+    h.callService('input_boolean', 'turn_on', { entity_id: 'input_boolean.recipe_panel_open' });
+  }, true);
+  customElements.whenDefined('cast-recipe-panel').then(() => {
+    const C = customElements.get('cast-recipe-panel');
+    if (!C || C.prototype.__tonightHook) return;
+    const orig = C.prototype._render;
+    C.prototype._render = function () {
+      const req = window.__openTonight;
+      if (req && this._h && Date.now() - req < 15000) {
+        window.__openTonight = 0;
+        const tn = this._tonight();
+        if (tn.recipe) {
+          this._sel = null;
+          this._h.callWS({ type: 'recipecards/recipe_get', recipe_id: tn.recipe.id })
+            .then((r) => { this._det = r; this._key = null; orig.call(this); })
+            .catch(() => { this._det = Object.assign({}, tn.recipe); this._key = null; orig.call(this); });
+        }
+      }
+      return orig.call(this);
+    };
+    C.prototype.__tonightHook = true;
+  });
+})();
+}
+
+// ════════════════════════════════════════ Cast watch panel (cast-watch-panel)
+{
+// Cast Watch Panel — browse Plex and play on the Kitchen Hub
+class CastWatchPanel extends HTMLElement {
+  setConfig(c) {
+    this._c = Object.assign({
+      entity: 'media_player.kitchen_hub',
+      panel_entity: 'input_boolean.watch_panel_open',
+      server: '31dc250af547800d8e7571bd117794fb40f45fa3',
+    }, c || {});
+    const S = 'plex://' + this._c.server;
+    this._tabs = [
+      { k: 'cont', n: 'Continue Watching', icon: 'mdi:play-circle-outline', src: [[S + '/server/home.continue', 'hub'], [S + '/server/home.ondeck', 'hub']], resume: true },
+      { k: 'new', n: 'Recently Added', icon: 'mdi:new-box', src: [[S + '/server/home.movies.recent', 'hub'], [S + '/server/home.television.recent', 'hub']] },
+      { k: 'mov', n: 'Movies', icon: 'mdi:movie-open-outline', src: [[S + '/1', 'library']] },
+      { k: 'tv', n: 'TV', icon: 'mdi:television-classic', src: [[S + '/2', 'library']] },
+      { k: 'kid', n: 'Kids', icon: 'mdi:teddy-bear', src: [[S + '/3', 'library']] },
+    ];
+    this._tab = this._tab || 'cont';
+    this._stack = this._stack || [];
+    this._cache = this._cache || {};
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: 'open' });
+      this.shadowRoot.addEventListener('click', (e) => this._click(e));
+    }
+  }
+  set hass(h) {
+    this._h = h;
+    const p = h.states[this._c.panel_entity];
+    const open = !p || p.state === 'on';
+    if (open && !this._open) { this._cache = {}; this._stack = []; this._sel = null; this._load(); }  // fresh lists each time the panel opens
+    this._open = open;
+    this._render();
+  }
+  getCardSize() { return 8; }
+  _st(id) { return this._h && this._h.states[id]; }
+  _esc(t) { return String(t == null ? '' : t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch])); }
+  _pal() {
+    const n = this._st('binary_sensor.dashboard_night');
+    return (!n || n.state === 'on')
+      ? { bg: '#303237', tile: '#45484f', text: '#f3efe7', muted: '#bab6ae', red: '#d26b5f', gold: '#e8b84f', sh: '#151618', line: 'rgba(255,255,255,0.18)' }
+      : { bg: '#f6f3ec', tile: '#e4e1d9', text: '#1e1e1e', muted: '#5d5a54', red: '#b5483d', gold: '#c08f22', sh: '#1e1e1e', line: 'rgba(0,0,0,0.15)' };
+  }
+  async _browse(id, type) {
+    const key = type + '|' + id;
+    if (this._cache[key]) return this._cache[key];
+    const r = await this._h.callWS({ type: 'media_player/browse_media', entity_id: this._c.entity, media_content_type: type, media_content_id: id });
+    const kids = (r.children || []).filter((x) => x.media_class !== 'directory' && (x.can_play || x.can_expand));
+    const out = { title: r.title, items: kids };
+    this._cache[key] = out;
+    return out;
+  }
+  _cur() { return this._stack.length ? this._stack[this._stack.length - 1] : null; }
+  async _load(force) {
+    if (!this._h) return;
+    const tok = (this._tok = (this._tok || 0) + 1);
+    this._sel = null; this._err = null; this._items = null; this._key = null; this._render();
+    try {
+      let items;
+      const cur = this._cur();
+      if (cur) {
+        if (force) delete this._cache[cur.type + '|' + cur.id];
+        items = (await this._browse(cur.id, cur.type)).items;
+      } else {
+        const t = this._tabs.find((x) => x.k === this._tab);
+        if (force) t.src.forEach(([id, ty]) => delete this._cache[ty + '|' + id]);
+        let lastErr = null;
+        const res = await Promise.all(t.src.map(([id, ty]) => this._browse(id, ty).catch((e) => { lastErr = e; return { items: [] }; })));
+        if (res.length > 1) {
+          const seen = new Set(); items = [];
+          const L = Math.max(...res.map((r) => r.items.length));
+          for (let i = 0; i < L; i++) res.forEach((r) => { const x = r.items[i]; if (x && !seen.has(x.media_content_id)) { seen.add(x.media_content_id); items.push(x); } });
+        } else items = res[0].items;
+        if (!items.length && lastErr) throw lastErr;
+      }
+      if (tok !== this._tok) return;
+      this._items = items;
+    } catch (e) {
+      if (tok !== this._tok) return;
+      this._err = (e && e.message) || 'Plex is not responding';
+    }
+    this._key = null; this._render();
+  }
+  _wide(x) { return x.media_class === 'episode' || x.media_content_type === 'episode'; }
+  _playable(x) { return ['movie', 'episode', 'video', 'clip'].includes(x.media_content_type) || (x.can_play && !x.can_expand); }
+  _render() {
+    if (!this._h || !this._c) return;
+    const P = this._pal();
+    const key = JSON.stringify([P.bg, this._tab, this._stack.map((s) => s.id), this._items && this._items.length, this._err, this._sel, this._playing]);
+    if (key === this._key) return; this._key = key;
+    const cur = this._cur();
+    const chips = this._tabs.map((t) => `<button class="chip ${t.k === this._tab && !cur ? 'on' : ''}" data-act="tab" data-k="${t.k}"><ha-icon icon="${t.icon}"></ha-icon>${t.n}</button>`).join('');
+    let body;
+    if (this._err) body = `<div class="msg"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><div>Can't reach Plex right now.<br><small>${this._esc(this._err)}</small></div><button class="btn" data-act="retry">Try again</button></div>`;
+    else if (!this._items) body = `<div class="msg"><div class="spin"></div><div>Loading…</div></div>`;
+    else if (!this._items.length) body = `<div class="msg"><ha-icon icon="mdi:filmstrip-off"></ha-icon><div>Nothing here yet</div></div>`;
+    else {
+      const allWide = this._items.every((x) => this._wide(x));
+      body = `<div class="grid ${allWide ? 'wide' : ''}">` + this._items.map((x, i) => {
+        const w = this._wide(x);
+        const sub = x.media_content_type === 'show' ? 'Show' : '';
+        return `<div class="it ${w ? 'w' : ''} ${this._sel === i ? 'on' : ''}" data-act="item" data-i="${i}">
+          <div class="pos"><span class="ph">${this._esc((x.title || '?').slice(0, 1))}</span>${x.thumbnail ? `<img loading="lazy" src="${this._esc(x.thumbnail)}" onerror="this.remove()">` : ''}
+            ${this._playable(x) ? '<div class="pl"><ha-icon icon="mdi:play"></ha-icon></div>' : '<div class="pl ex"><ha-icon icon="mdi:chevron-right"></ha-icon></div>'}</div>
+          <div class="tt">${this._esc(x.title)}</div>${sub ? `<div class="sb">${sub}</div>` : ''}
+        </div>`;
+      }).join('') + '</div>';
+    }
+    const sel = this._sel != null && this._items ? this._items[this._sel] : null;
+    const bar = sel ? `<div class="bar"><div class="bt">${this._esc(sel.title)}</div>
+        <button class="btn ghost" data-act="cancel">Cancel</button>
+        <button class="btn go" data-act="play">${this._playing ? '<div class="spin s"></div>Starting…' : '<ha-icon icon="mdi:play"></ha-icon>Play on Kitchen Hub'}</button></div>` : '';
+    const crumbs = cur ? `<button class="back" data-act="back"><ha-icon icon="mdi:arrow-left"></ha-icon></button><span class="h1">${this._esc(cur.title)}</span>`
+      : `<span class="h1">Watch</span><span class="hint">Plex · plays on the Kitchen Hub</span>`;
+    const css = `
+      :host { display:block; position:fixed; top:0; left:0; width:100vw; height:100vh; z-index:20; font-family: Lexend, sans-serif;
+        --bg:${P.bg}; --tile:${P.tile}; --text:${P.text}; --muted:${P.muted}; --red:${P.red}; --gold:${P.gold}; --sh:${P.sh}; --line:${P.line}; }
+      * { box-sizing:border-box; }
+      button { font:inherit; border:none; cursor:pointer; -webkit-tap-highlight-color:transparent; color:inherit; }
+      .wrap { height:100%; background:var(--bg); color:var(--text); display:flex; flex-direction:column; padding:22px 34px 0; position:relative; }
+      .hdr { display:flex; align-items:center; gap:16px; min-height:52px; }
+      .h1 { font-size:32px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .hint { font-size:15px; color:var(--muted); }
+      .x, .back { width:52px; height:52px; border-radius:50%; background:var(--tile); display:flex; align-items:center; justify-content:center; --mdc-icon-size:28px; flex:none; }
+      .x { margin-left:auto; }
+      .chips { display:flex; gap:12px; margin:16px 0 6px; padding:6px 10px 12px 6px; overflow-x:auto; flex:none; }
+      .chip { display:flex; align-items:center; gap:8px; padding:0 18px; height:52px; border-radius:4px; background:var(--tile); font-size:18px; font-weight:700; white-space:nowrap; --mdc-icon-size:24px; border:3px solid transparent; transition: transform .15s, box-shadow .15s; }
+      .chip.on { background:var(--gold); color:#1e1e1e; border-color:var(--sh); transform:translate(-4px,-4px); box-shadow:6px 6px 0 var(--sh); }
+      .scroll { flex:1 1 auto; min-height:0; overflow-y:auto; padding:14px 14px 120px 12px; -webkit-overflow-scrolling:touch; }
+      .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:22px 20px; }
+      .grid.wide { grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); }
+      .it { cursor:pointer; min-width:0; }
+      .it.w { grid-column: span 2; }
+      .grid.wide .it.w { grid-column:auto; }
+      .pos { position:relative; aspect-ratio:2/3; border-radius:4px; overflow:hidden; background:var(--tile); border:3px solid transparent; transition: transform .15s, box-shadow .15s; }
+      .it.w .pos { aspect-ratio:16/9; }
+      .pos img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:1; }
+      .ph { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:48px; font-weight:800; color:var(--muted); }
+      .pl { position:absolute; right:8px; bottom:8px; z-index:2; width:40px; height:40px; border-radius:50%; background:rgba(0,0,0,.55); color:#fff; display:flex; align-items:center; justify-content:center; --mdc-icon-size:26px; opacity:0; transition:opacity .15s; }
+      .pl.ex { opacity:.85; }
+      .it.on .pos { border-color:var(--sh); transform:translate(-5px,-5px); box-shadow:9px 9px 0 var(--sh); }
+      .it.on .pl { opacity:1; background:var(--gold); color:#1e1e1e; }
+      .tt { font-size:16px; font-weight:700; margin-top:8px; line-height:1.2; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+      .sb { font-size:13px; color:var(--muted); margin-top:2px; }
+      .msg { height:100%; min-height:300px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; text-align:center; font-size:22px; font-weight:700; color:var(--muted); --mdc-icon-size:56px; }
+      .msg small { font-size:14px; font-weight:400; }
+      .btn { height:56px; padding:0 24px; border-radius:4px; background:var(--tile); font-size:19px; font-weight:800; display:flex; align-items:center; gap:10px; --mdc-icon-size:28px; white-space:nowrap; }
+      .btn.go { background:var(--gold); color:#1e1e1e; border:3px solid var(--sh); box-shadow:6px 6px 0 var(--sh); }
+      .btn.ghost { background:transparent; }
+      .bar { position:absolute; left:0; right:0; bottom:0; z-index:5; display:flex; align-items:center; gap:14px; padding:16px 34px 20px; background:var(--bg); border-top:1px solid var(--line); box-shadow:0 -10px 30px rgba(0,0,0,.25); animation: up .2s ease-out; }
+      @keyframes up { from { transform:translateY(100%); } to { transform:none; } }
+      .bt { flex:1; min-width:0; font-size:22px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .spin { width:44px; height:44px; border-radius:50%; border:5px solid var(--line); border-top-color:var(--gold); animation: rot .8s linear infinite; }
+      .spin.s { width:24px; height:24px; border-width:3px; border-color:rgba(0,0,0,.2); border-top-color:#1e1e1e; }
+      @keyframes rot { to { transform:rotate(360deg); } }
+    `;
+    const scroller = this.shadowRoot.querySelector('.scroll');
+    const listKey = JSON.stringify([this._tab, this._stack.map((s) => s.id)]);
+    const keepScroll = scroller && this._lastList === listKey ? scroller.scrollTop : 0;
+    this.shadowRoot.innerHTML = `<style>${css}</style><div class="wrap">
+      <div class="hdr">${crumbs}<button class="x" data-act="close"><ha-icon icon="mdi:close"></ha-icon></button></div>
+      ${cur ? '' : `<div class="chips">${chips}</div>`}
+      <div class="scroll">${body}</div>${bar}</div>`;
+    this._lastList = listKey;
+    const sc = this.shadowRoot.querySelector('.scroll'); if (sc && keepScroll) sc.scrollTop = keepScroll;
+  }
+  async _play(x) {
+    if (this._playing) return;
+    this._playing = true; this._key = null; this._render();
+    const call = (id) => this._h.callService('media_player', 'play_media', { entity_id: this._c.entity, media_content_id: id, media_content_type: x.media_content_type });
+    try {
+      try { await call(x.media_content_id + (x.media_content_id.includes('?') ? '&' : '?') + 'resume=1'); }
+      catch (e) { await call(x.media_content_id); }
+      this._sel = null; this._stack = [];
+      this._h.callService('input_boolean', 'turn_off', { entity_id: this._c.panel_entity });
+    } catch (e) { this._err = 'Could not start playback: ' + ((e && e.message) || e); }
+    this._playing = false; this._key = null; this._render();
+  }
+  _click(e) {
+    const el = e.target.closest('[data-act]'); if (!el) return;
+    const a = el.dataset.act;
+    if (a === 'close') { this._sel = null; this._stack = []; this._h.callService('input_boolean', 'turn_off', { entity_id: this._c.panel_entity }); }
+    else if (a === 'tab') { this._stack = []; this._tab = el.dataset.k; this._load(); }
+    else if (a === 'back') { this._stack.pop(); this._load(); }
+    else if (a === 'retry') { this._load(true); }
+    else if (a === 'cancel') { this._sel = null; this._key = null; this._render(); }
+    else if (a === 'play') { const x = this._items && this._items[this._sel]; if (x) this._play(x); }
+    else if (a === 'item') {
+      const i = Number(el.dataset.i); const x = this._items[i]; if (!x) return;
+      if (this._playable(x)) { this._sel = this._sel === i ? null : i; this._key = null; this._render(); }
+      else if (x.can_expand) { this._stack.push({ id: x.media_content_id, type: x.media_content_type, title: x.title }); this._load(); }
+    }
+  }
+}
+if (!customElements.get('cast-watch-panel')) customElements.define('cast-watch-panel', CastWatchPanel);
+window.customCards = window.customCards || [];
+window.customCards.push({ type: 'cast-watch-panel', name: 'Cast Watch Panel', description: 'Browse Plex and play on the cast Hub' });
+}
+
+// ════════════════════════════════════════ Cast dashboard two-finger volume dial
+{
+// Cast dashboard: two-finger volume dial (Sonos-app style).
+// Two fingers down anywhere on the cast view → the dial pops up straight away for the main speaker, with every Sonos
+// speaker as a ring segment around it (curved labels), what's playing top-left and the album art top-right, over a blur.
+// Twist to change volume. Slide onto a segment (or tap it) to switch speaker. + / ✓ on a segment adds it to (or drops it
+// from) the music that's playing. The dial stays up 10 s after the last touch; tap outside to close.
+(() => {
+  if (window.__castDial3) return; window.__castDial3 = true;
+  const VIEW = '/purple-sage-wide';
+  const SPEAKERS = [
+    { e: 'media_player.kitchen_sonos', n: 'Kitchen', i: 'mdi:countertop' },
+    { e: 'media_player.backyard_sonos', n: 'Courtyard', i: 'mdi:grill' },
+    { e: 'media_player.unnamed_room', n: 'Living Room', i: 'mdi:sofa' },
+    { e: 'media_player.unnamed_room_unnamed_room', n: 'Den', i: 'mdi:television' },
+    { e: 'media_player.unnamed_room_unnamed_room_2', n: 'Garage', i: 'mdi:garage' },
+    { e: 'media_player.hallway_sonos', n: 'Hallway', i: 'mdi:door' },
+  ];
+  const TWIST = 300;        // degrees of twist for 0 → 100 %
+  const LINGER_MS = 10000;  // dial stays up this long after the last touch
+  const LOCK_MS = 350;      // after switching speaker, ignore twist briefly
+
+  const RAD = Math.PI / 180;
+  const hass = () => { const h = document.querySelector('home-assistant'); return h && h.hass; };
+  const st = (id) => { const h = hass(); return h && h.states[id]; };
+  const onView = () => location.pathname.endsWith(VIEW);
+  const night = () => { const n = st('binary_sensor.dashboard_night'); return !n || n.state === 'on'; };
+  const pal = () => night()
+    ? { bg: '#303237', tile: '#45484f', text: '#f3efe7', muted: '#bab6ae', gold: '#e8b84f', sh: '#151618', track: 'rgba(255,255,255,0.13)' }
+    : { bg: '#f6f3ec', tile: '#e4e1d9', text: '#1e1e1e', muted: '#5d5a54', gold: '#c08f22', sh: '#1e1e1e', track: 'rgba(0,0,0,0.10)' };
+  const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const vol = (id) => { const s = st(id); return s ? (s.attributes.volume_level || 0) : 0; };
+  const mainId = () => { const s = st('sensor.main_sonos'); const id = s && s.state; return SPEAKERS.find((x) => x.e === id) ? id : SPEAKERS[0].e; };
+  const spk = (id) => SPEAKERS.find((x) => x.e === id) || { e: id, n: id, i: 'mdi:speaker' };
+  const vib = (ms) => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
+
+  let g = null, host = null, swallowUntil = 0, lingerT = null;
+  const pts = (t) => [{ x: t[0].clientX, y: t[0].clientY }, { x: t[1].clientX, y: t[1].clientY }];
+  const ang = (p) => Math.atan2(p[1].y - p[0].y, p[1].x - p[0].x) / RAD;
+  const mid = (p) => ({ x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 });
+  const span = (p) => Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y) / 2;
+
+  // ---------- sending ----------
+  const last = {}, timers = {};
+  const call = (d, s, data) => { if (window.__castDialDry) { window.__castDialDry.push([d + '.' + s, data]); return; } const h = hass(); h && h.callService(d, s, data); };
+  const send = (id, v, now) => {
+    const go = () => { last[id] = Date.now(); timers[id] = null; call('media_player', 'volume_set', { entity_id: id, volume_level: Math.round(v * 100) / 100 }); };
+    clearTimeout(timers[id]);
+    if (now || !last[id] || Date.now() - last[id] > 220) go(); else timers[id] = setTimeout(go, 220 - (Date.now() - last[id]));
+  };
+  const setVol = (id, nv) => { nv = Math.max(0, Math.min(1, nv)); const ch = Math.round(nv * 100) !== Math.round(g.v[id] * 100); g.v[id] = nv; if (ch) send(id, nv); };
+
+  // ---------- geometry ----------
+  const layout = () => {
+    const W = innerWidth, H = innerHeight, cx = W / 2, cy = H / 2;
+    const ro = Math.min(H / 2 - 5, W / 2 - 10, 340);    // outer edge of the speaker ring (fills the screen height)
+    const T = Math.round(Math.min(128, ro * 0.42));      // ring thickness
+    const ri = ro - T;                                   // inner edge of the ring
+    const D = Math.round(2 * (ri - 26));                 // centre dial, with a clear gap before the ring
+    const n = g.list.length, sp = 360 / n, gapDeg = 40 / ri / RAD;
+    g.segs = g.list.map((e, i) => { const c = -90 + i * sp; return { e, a0: c - sp / 2 + gapDeg / 2, a1: c + sp / 2 - gapDeg / 2, c }; });
+    Object.assign(g, { W, H, cx, cy, ro, ri, T, D });
+  };
+  const pt = (r, deg) => [g.cx + r * Math.cos(deg * RAD), g.cy + r * Math.sin(deg * RAD)];
+  const sector = (ri, ro, a0, a1) => {
+    const L = a1 - a0 > 180 ? 1 : 0, [x1, y1] = pt(ro, a0), [x2, y2] = pt(ro, a1), [x3, y3] = pt(ri, a1), [x4, y4] = pt(ri, a0);
+    return `M${x1} ${y1}A${ro} ${ro} 0 ${L} 1 ${x2} ${y2}L${x3} ${y3}A${ri} ${ri} 0 ${L} 0 ${x4} ${y4}Z`;
+  };
+  const arc = (r, a0, a1) => { const [x1, y1] = pt(r, a0), [x2, y2] = pt(r, a1); return `M${x1} ${y1}A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x2} ${y2}`; };
+  const segAt = (x, y) => {
+    const r = Math.hypot(x - g.cx, y - g.cy); if (r < g.ri - 10 || r > g.ro + 60) return null;
+    const a = Math.atan2(y - g.cy, x - g.cx) / RAD, sp = 360 / g.segs.length;
+    return g.segs.find((s) => Math.abs((((a - s.c) % 360) + 540) % 360 - 180) <= sp / 2) || null;
+  };
+  const grouped = () => {
+    if (g.grpLocal && Date.now() - g.grpT < 8000) return g.grpLocal;        // our own change, until HA catches up
+    const m = st(g.main); return (m && m.attributes.group_members) || [g.main];
+  };
+
+  // ---------- overlay ----------
+  const build = () => {
+    const P = pal(), D = g.D;
+    host = document.createElement('div'); host.id = 'cast-dial';
+    const sh = host.attachShadow({ mode: 'open' });
+    const side = Math.max(140, g.W / 2 - g.ro - 30);     // room either side of the ring for now-playing + art
+    sh.innerHTML = `<style>
+      :host { all: initial; position: fixed; inset: 0; z-index: 9999; font-family: Lexend, sans-serif; -webkit-tap-highlight-color: transparent; }
+      * { box-sizing: border-box; }
+      :host(.out) { opacity: 0; transition: opacity .25s; }
+      @keyframes f { from { opacity: 0; } }
+      @keyframes pop { from { transform: translate(-50%,-50%) scale(.86); opacity: 0; } }
+      .bk { position: absolute; inset: 0; background: ${night() ? 'rgba(30,31,34,.35)' : 'rgba(246,243,236,.35)'}; -webkit-backdrop-filter: blur(18px) saturate(1.1); backdrop-filter: blur(18px) saturate(1.1); animation: f .15s ease-out; }
+      .ring { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; animation: f .16s ease-out; }
+      .seg { stroke-linejoin: round; stroke-width: 14; cursor: pointer; }
+      .ring text { font-family: Lexend, sans-serif; font-weight: 800; pointer-events: none; }
+      .ring .nm { font-size: 23px; } .ring .vl { font-size: 36px; } .ring .tg { font-size: 14px; letter-spacing: 1.4px; }
+      .grp { position: absolute; transform: translate(-50%,-50%); width: 52px; height: 52px; border-radius: 50%; border: 3px solid ${P.sh}; padding: 0; cursor: pointer;
+        background: ${P.bg}; color: ${P.text}; display: flex; align-items: center; justify-content: center; --mdc-icon-size: 32px; box-shadow: 4px 4px 0 ${P.sh}; }
+      .grp.in { background: ${P.gold}; color: #1e1e1e; }
+      .grp:active { transform: translate(-50%,-50%) scale(.9); }
+      /* centre dial, Sonos style: one thick ring that fills clockwise from 12 o'clock, big number in the middle */
+      .dial { position: absolute; left: ${g.cx}px; top: ${g.cy}px; width: ${D}px; height: ${D}px; transform: translate(-50%,-50%); border-radius: 50%;
+        background: ${P.bg}; box-shadow: 0 0 0 3px ${P.sh}, 10px 10px 0 3px ${P.sh}; animation: pop .16s ease-out; }
+      .dial svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+      .c { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; color: ${P.text}; padding-bottom: ${Math.round(D * 0.12)}px; }
+      .c ha-icon { --mdc-icon-size: ${Math.round(D * 0.12)}px; color: ${P.muted}; }
+      .v { font-size: ${Math.round(D * 0.42)}px; font-weight: 800; line-height: .92; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+      .n { font-size: ${Math.round(D * 0.085)}px; font-weight: 800; margin-top: 4px; white-space: nowrap; color: ${P.muted}; }
+      .pm { position: absolute; left: 50%; bottom: ${Math.round(D * 0.07)}px; transform: translateX(-50%); display: flex; gap: ${Math.round(D * 0.2)}px; }
+      .pm button { width: ${Math.round(D * 0.17)}px; height: ${Math.round(D * 0.17)}px; border-radius: 50%; border: none; background: transparent; color: ${P.muted};
+        display: flex; align-items: center; justify-content: center; --mdc-icon-size: ${Math.round(D * 0.11)}px; cursor: pointer; padding: 0; }
+      .pm button:active { background: ${P.tile}; color: ${P.text}; }
+      /* now playing (top-left) and album art (top-right) */
+      .np { position: absolute; left: 20px; top: 18px; width: ${side}px; color: ${P.text}; animation: f .2s ease-out; }
+      .np .k { font-size: 16px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; opacity: .7; }
+      .np .t { font-size: 40px; font-weight: 800; line-height: 1.05; margin-top: 8px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+      .np .a { font-size: 25px; font-weight: 600; opacity: .85; margin-top: 8px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .art { position: absolute; right: 20px; top: 18px; width: ${Math.min(260, side)}px; aspect-ratio: 1; border-radius: 4px; background: ${P.tile} center/cover no-repeat;
+        box-shadow: 10px 10px 0 ${P.sh}; border: 3px solid ${P.sh}; animation: f .2s ease-out; }
+    </style><div class="bk" data-act="close"></div><div class="np"></div><div class="art"></div><svg class="ring"></svg><div class="labs"></div>
+      <div class="dial"><svg viewBox="0 0 ${D} ${D}"><circle class="tr"/><circle class="ar"/><circle class="kn"/></svg>
+        <div class="c"><ha-icon class="si"></ha-icon><div class="v"></div><div class="n"></div></div>
+        <div class="pm"><button data-act="dn"><ha-icon icon="mdi:minus"></ha-icon></button><button data-act="up"><ha-icon icon="mdi:plus"></ha-icon></button></div></div>`;
+    sh.addEventListener('click', onTap);
+    document.body.appendChild(host);
+  };
+  const draw = () => {
+    if (!g || !host) return;
+    const P = pal(), sh = host.shadowRoot, D = g.D, c = D / 2;
+    // ---- centre dial ----
+    const sw = Math.round(D * 0.095), R = c - sw / 2 - 8, v = g.v[g.target];
+    const tr = sh.querySelector('.tr'), ar = sh.querySelector('.ar'), kn = sh.querySelector('.kn');
+    for (const el of [tr, ar]) { el.setAttribute('cx', c); el.setAttribute('cy', c); el.setAttribute('r', R); el.setAttribute('fill', 'none'); el.setAttribute('stroke-width', sw); el.setAttribute('stroke-linecap', 'round'); el.setAttribute('transform', `rotate(-90 ${c} ${c})`); }
+    const L = 2 * Math.PI * R;
+    tr.setAttribute('stroke', P.track);
+    ar.setAttribute('stroke', P.gold); ar.setAttribute('stroke-dasharray', `${Math.max(0.001, L * v)} ${L}`); ar.style.opacity = v > 0.004 ? 1 : 0;
+    const ka = (-90 + 360 * v) * RAD;
+    kn.setAttribute('cx', c + R * Math.cos(ka)); kn.setAttribute('cy', c + R * Math.sin(ka)); kn.setAttribute('r', sw * 0.62); kn.setAttribute('fill', P.text);
+    const t = spk(g.target);
+    sh.querySelector('.si').setAttribute('icon', t.i);
+    sh.querySelector('.v').textContent = Math.round(v * 100);
+    sh.querySelector('.n').textContent = t.n;
+    // ---- ring of speakers ----
+    const grp = grouped();
+    let ring = '', defs = '', extra = '';
+    g.segs.forEach((o) => {
+      const on = o.e === g.target, d = sector(g.ri + 7, g.ro - 7, o.a0, o.a1);
+      if (on) ring += `<path class="seg" d="${d}" fill="${P.sh}" stroke="${P.sh}" transform="translate(7 7)" pointer-events="none"/>`;
+      ring += `<path class="seg" data-act="pick" data-e="${o.e}" d="${d}" fill="${on ? P.gold : P.tile}" stroke="${on ? P.gold : P.tile}"/>`;
+      const pad = 5, a1 = o.a0 + pad + (o.a1 - o.a0 - 2 * pad) * g.v[o.e], rb = Math.sin(o.c * RAD) > 0.05 ? g.ro - 18 : g.ri + 18;
+      ring += `<path d="${arc(rb, o.a0 + pad, o.a1 - pad)}" fill="none" stroke="${on ? 'rgba(0,0,0,.2)' : P.track}" stroke-width="7" stroke-linecap="round" pointer-events="none"/>`;
+      if (g.v[o.e] > 0.005) ring += `<path d="${arc(rb, o.a0 + pad, Math.max(o.a0 + pad + 0.5, a1))}" fill="none" stroke="${on ? '#1e1e1e' : P.gold}" stroke-width="7" stroke-linecap="round" pointer-events="none"/>`;
+      if (o.e !== g.main) {                               // join / leave button on the outer edge of the segment
+        const [bx, by] = pt(g.ro - 2, o.a1 - 3);
+        const inG = grp.includes(o.e);
+        extra += `<button class="grp ${inG ? 'in' : ''}" data-act="grp" data-e="${o.e}" style="left:${bx}px;top:${by}px"><ha-icon icon="${inG ? 'mdi:check' : 'mdi:plus'}"></ha-icon></button>`;
+      }
+    });
+    // curved labels that follow each segment; bottom-half segments are flipped so they read left-to-right
+    g.segs.forEach((o, i) => {
+      const on = o.e === g.target, inG = grp.includes(o.e), playing = (st(o.e) || {}).state === 'playing';
+      const tag = o.e === g.main ? 'MAIN' : inG ? 'WITH MAIN' : playing ? 'PLAYING' : 'IDLE';
+      const low = Math.sin(o.c * RAD) > 0.05;
+      const col = on ? '#1e1e1e' : P.text, sub = on ? 'rgba(0,0,0,.6)' : P.muted, op = on || inG || playing ? 1 : 0.62;
+      const path = (r) => low
+        ? (() => { const [x1, y1] = pt(r, o.a1 - 2), [x2, y2] = pt(r, o.a0 + 2); return `M${x1} ${y1}A${r} ${r} 0 0 0 ${x2} ${y2}`; })()
+        : arc(r, o.a0 + 2, o.a1 - 2);
+      // top half: glyphs point outward, so the name sits near the outer edge; bottom half: the reverse
+      const rName = low ? g.ri + 50 : g.ro - 36, rVal = low ? g.ri + 92 : g.ro - 78;
+      defs += `<path id="cdn${i}" d="${path(rName)}"/><path id="cdv${i}" d="${path(rVal)}"/>`;
+      ring += `<g opacity="${op}"><text class="nm" fill="${col}" text-anchor="middle"><textPath href="#cdn${i}" startOffset="50%">${esc(spk(o.e).n)}</textPath></text>
+        <text text-anchor="middle"><textPath href="#cdv${i}" startOffset="50%"><tspan class="vl" fill="${col}">${Math.round(g.v[o.e] * 100)}</tspan><tspan class="tg" fill="${sub}" dx="9">${tag}</tspan></textPath></text></g>`;
+    });
+    sh.querySelector('.ring').innerHTML = `<defs>${defs}</defs>` + ring;
+    sh.querySelector('.labs').innerHTML = extra;
+    // ---- now playing + art ----
+    const m = st(g.main), a = (m && m.attributes) || {};
+    const others = grp.filter((e) => e !== g.main).map((e) => spk(e).n);
+    const where = spk(g.main).n + (others.length ? ' + ' + (others.length > 1 ? others.length + ' more' : others[0]) : '');
+    const state = m ? (m.state === 'playing' ? 'Now playing' : m.state === 'paused' ? 'Paused' : 'Not playing') : '';
+    sh.querySelector('.np').innerHTML = a.media_title
+      ? `<div class="k">${esc(state)} · ${esc(where)}</div><div class="t">${esc(a.media_title)}</div><div class="a">${esc(a.media_artist || a.media_album_name || '')}</div>`
+      : `<div class="k">${esc(where)}</div><div class="t">Nothing playing</div>`;
+    const art = sh.querySelector('.art'), pic = a.entity_picture || '';
+    if (art.dataset.pic !== pic) { art.dataset.pic = pic; art.style.backgroundImage = pic ? `url("${pic}")` : 'none'; }
+    art.style.display = pic ? 'block' : 'none';
+  };
+  const pick = (e) => { if (e && e !== g.target && g.v[e] != null) { if (timers[g.target]) send(g.target, g.v[g.target], true); g.target = e; g.lock = Date.now() + LOCK_MS; vib(8); } };
+
+  // ---------- life cycle ----------
+  const linger = () => { clearTimeout(lingerT); lingerT = setTimeout(close, LINGER_MS); };
+  const open = () => {
+    const main = mainId();
+    const ok = (s) => st(s.e) && !['unavailable', 'unknown'].includes(st(s.e).state);
+    const list = [main, ...SPEAKERS.filter((s) => s.e !== main && ok(s)).map((s) => s.e)];
+    const v = {}; list.forEach((e) => { v[e] = vol(e); });
+    g = { main, target: main, list, v, live: false };
+    layout(); build(); draw();
+    try { document.dispatchEvent(new Event('touchcancel')); } catch (e) {}   // cancel any button hold the first finger started
+    vib(12);
+  };
+  const close = () => {
+    clearTimeout(lingerT);
+    if (g && timers[g.target]) send(g.target, g.v[g.target], true);
+    const h = host; g = null; host = null;
+    if (h) { h.classList.add('out'); setTimeout(() => h.remove(), 260); }
+    swallowUntil = Date.now() + 400;
+  };
+  const startTwist = (p) => { if (!g) open(); clearTimeout(lingerT); g.live = true; g.a0 = ang(p); g.m0 = mid(p); g.mPrev = null; };
+  const twist = (p) => {
+    const a = ang(p); let d = a - g.a0; if (d > 180) d -= 360; if (d < -180) d += 360; g.a0 = a;
+    const m = mid(p);
+    const hit = segAt(g.cx + (m.x - g.m0.x) * 1.25, g.cy + (m.y - g.m0.y) * 1.25);   // slide onto a segment to switch
+    if (hit) pick(hit.e);
+    const wasPrev = !!g.mPrev, moved = wasPrev ? Math.hypot(m.x - g.mPrev.x, m.y - g.mPrev.y) : 0; g.mPrev = m;
+    const arcPx = Math.abs(d) * RAD * Math.max(30, span(p));
+    if (d && wasPrev && Date.now() > (g.lock || 0) && moved < arcPx * 0.9) setVol(g.target, g.v[g.target] + d / TWIST);
+    draw();
+  };
+  const lift = () => { if (!g) return; if (timers[g.target]) send(g.target, g.v[g.target], true); g.live = false; g.mPrev = null; draw(); linger(); swallowUntil = Date.now() + 400; };
+  function onTap(e) {
+    const el = e.target.closest ? e.target.closest('[data-act]') : null; if (!el || !g) return;
+    e.stopPropagation();
+    if (Date.now() < swallowUntil) return;
+    const a = el.dataset.act;
+    if (a === 'close') { close(); return; }
+    if (a === 'pick') pick(el.dataset.e);
+    if (a === 'up' || a === 'dn') setVol(g.target, g.v[g.target] + (a === 'up' ? 0.02 : -0.02));
+    if (a === 'grp') {
+      const sp = el.dataset.e, gm = grouped();
+      call('script', 'sonos_toggle_group', { speaker: sp });
+      g.grpLocal = gm.includes(sp) ? gm.filter((x) => x !== sp) : [...gm, sp]; g.grpT = Date.now();   // show it right away
+      vib(10);
+    }
+    draw(); linger();
+  }
+
+  // ---------- touch handling ----------
+  const opts = { capture: true, passive: false };
+  window.addEventListener('touchstart', (e) => {
+    if (!onView()) return;
+    if (e.touches.length === 2) { e.preventDefault(); startTwist(pts(e.touches)); draw(); }   // pops up the moment the 2nd finger lands
+    else if (g && e.touches.length === 1) clearTimeout(lingerT);
+  }, opts);
+  window.addEventListener('touchmove', (e) => {
+    if (!onView()) return;
+    if (e.touches.length >= 2) e.preventDefault();
+    if (g && g.live && e.touches.length >= 2) twist(pts(e.touches));
+  }, opts);
+  const up = (e) => {
+    if (!e.touches) return;
+    if (g && g.live && e.touches.length < 2) { e.preventDefault(); lift(); }
+    else if (g && !g.live && e.touches.length === 0) { if (Date.now() < swallowUntil) e.preventDefault(); linger(); }
+  };
+  window.addEventListener('touchend', up, opts);
+  window.addEventListener('touchcancel', up, opts);
+  ['click', 'pointerup', 'mouseup'].forEach((t) => window.addEventListener(t, (e) => {
+    if (host && e.composedPath().includes(host)) return;
+    if ((g && g.live) || Date.now() < swallowUntil) { e.preventDefault(); e.stopPropagation(); }
+  }, true));
+})();
+}
+
+// ════════════════════════════════════════ Boys Room cast screen (boys-room-cast) — home-specific settings live in the card config
+{
+// Boys Room cast — kid-friendly home screen for the Boys Room Hub (Nest Hub Max).
+// Same cast-panel style as the kitchen (Lexend, warm day / dark night palette, square corners, hard offset
+// shadows), a little more playful: big colour tiles, emoji, animal of the day and joke of the day.
+// Kids Movies / Kids TV open a full-screen Plex picker that plays on the Boys Room Hub.
+(() => {
+  if (customElements.get('boys-room-cast')) return;
+
+  const ANIMALS = [
+    ['Red_panda', 'Red Panda', '🐼', 'Red pandas use their big fluffy tails like a blanket when they sleep.'],
+    ['Octopus', 'Octopus', '🐙', 'An octopus has three hearts and blue blood!'],
+    ['Axolotl', 'Axolotl', '🦎', 'Axolotls can grow back their legs, and even parts of their heart.'],
+    ['Giraffe', 'Giraffe', '🦒', "A giraffe's tongue is dark purple and about as long as your arm."],
+    ['Sea_otter', 'Sea Otter', '🦦', "Sea otters hold hands while they sleep so they don't float away."],
+    ['Emperor_penguin', 'Emperor Penguin', '🐧', 'Emperor penguin dads keep the egg warm on their feet all winter.'],
+    ['Cheetah', 'Cheetah', '🐆', 'Cheetahs are the fastest animals on land — as fast as a car on the freeway!'],
+    ['African_elephant', 'Elephant', '🐘', "An elephant's trunk has thousands of muscles and can pick up a single peanut."],
+    ['Hummingbird', 'Hummingbird', '🐦', 'Hummingbirds can fly backwards!'],
+    ['Sloth', 'Sloth', '🦥', 'Sloths move so slowly that tiny green plants grow in their fur.'],
+    ['Koala', 'Koala', '🐨', 'Koalas sleep for most of the day — up to 20 hours!'],
+    ['Platypus', 'Platypus', '🦆', 'The platypus has a bill like a duck, and it lays eggs.'],
+    ['Chameleon', 'Chameleon', '🦎', 'Chameleons can look in two different directions at the same time.'],
+    ['Blue_whale', 'Blue Whale', '🐋', 'The blue whale is the biggest animal ever — even bigger than the dinosaurs!'],
+    ['Kangaroo', 'Kangaroo', '🦘', "Baby kangaroos are called joeys and ride around in mom's pouch."],
+    ['Polar_bear', 'Polar Bear', '🐻', 'Polar bears have black skin under their white fur.'],
+    ['Great_horned_owl', 'Owl', '🦉', 'Owls can turn their heads almost all the way around.'],
+    ['Flamingo', 'Flamingo', '🦩', 'Flamingos turn pink from the shrimp and algae they eat.'],
+    ['Common_bottlenose_dolphin', 'Dolphin', '🐬', 'Dolphins have their own special whistle, kind of like a name.'],
+    ['Hippopotamus', 'Hippo', '🦛', 'Hippos can hold their breath underwater for about five minutes.'],
+    ['Zebra', 'Zebra', '🦓', 'Every zebra has its very own stripe pattern, like a fingerprint.'],
+    ['Snow_leopard', 'Snow Leopard', '🐆', 'Snow leopards wrap their long fluffy tails around themselves to stay warm.'],
+    ['Western_honey_bee', 'Honey Bee', '🐝', 'Honey bees do a wiggle dance to tell their friends where the flowers are.'],
+    ['Monarch_butterfly', 'Monarch Butterfly', '🦋', 'Monarch butterflies fly thousands of miles to Mexico for the winter.'],
+    ['Tiger', 'Tiger', '🐅', 'Tigers love to swim — most other cats do not!'],
+    ['Gorilla', 'Gorilla', '🦍', 'Gorillas build a brand-new nest to sleep in every night.'],
+    ['Lion', 'Lion', '🦁', "A lion's roar can be heard about five miles away."],
+    ['Green_sea_turtle', 'Sea Turtle', '🐢', 'Sea turtles go back to the beach where they hatched to lay their own eggs.'],
+    ['Indian_peafowl', 'Peacock', '🦚', 'Only the boy peacocks have the giant, colourful tail feathers.'],
+    ['Tetraodontidae', 'Pufferfish', '🐡', 'Pufferfish puff up like a spiky balloon when they get scared.'],
+    ['Capybara', 'Capybara', '🐹', 'Capybaras are the biggest rodents in the world — like a giant guinea pig!'],
+    ['Arctic_fox', 'Arctic Fox', '🦊', 'Arctic fox fur turns white in winter and brown in summer.'],
+    ['Bald_eagle', 'Bald Eagle', '🦅', "Bald eagles aren't really bald — their heads have white feathers."],
+    ['Jellyfish', 'Jellyfish', '🌊', 'Jellyfish have no brain, no heart and no bones!'],
+    ['Starfish', 'Sea Star', '⭐', 'A sea star can grow back an arm it loses.'],
+    ['Hedgehog', 'Hedgehog', '🦔', "A hedgehog rolls into a spiky ball when it's scared."],
+    ['Bat', 'Bat', '🦇', 'Bats are the only mammals that can really fly.'],
+    ['Rhinoceros', 'Rhino', '🦏', "A rhino's horn is made of the same stuff as your fingernails."],
+    ['Dromedary', 'Camel', '🐪', "A camel's hump is full of fat, not water."],
+    ['Giant_panda', 'Giant Panda', '🐼', 'Giant pandas spend about half of every day eating bamboo.'],
+    ['Whale_shark', 'Whale Shark', '🦈', 'The whale shark is the biggest fish in the sea, and it eats teeny-tiny plankton.'],
+    ['Moose', 'Moose', '🦌', 'A moose can swim, and even dive underwater to munch on plants.'],
+    ['Narwhal', 'Narwhal', '🐳', "A narwhal's long tusk is really a super-long tooth!"],
+    ['Toco_toucan', 'Toucan', '🐦', "A toucan's giant beak is very light and helps it stay cool."],
+    ['Raccoon', 'Raccoon', '🦝', 'Raccoons have super-sensitive hands for feeling around for food.'],
+    ['Agalychnis_callidryas', 'Red-Eyed Tree Frog', '🐸', 'Red-eyed tree frogs flash their bright eyes to surprise hungry animals.'],
+    ['Seahorse', 'Seahorse', '🐴', 'With seahorses, the dads carry the babies!'],
+    ['Common_ostrich', 'Ostrich', '🥚', 'Ostriches lay the biggest eggs of any bird.'],
+    ['North_American_beaver', 'Beaver', '🌲', "A beaver's front teeth never stop growing, so it chews on wood."],
+  ];
+  const JOKES = [
+    ['Why did the cookie go to the doctor?', 'It felt crummy!'],
+    ['What do you call a sleeping dinosaur?', 'A dino-snore!'],
+    ["Why can't Elsa have a balloon?", 'Because she will let it go!'],
+    ['What do you call a bear with no teeth?', 'A gummy bear!'],
+    ['Why did the banana go to the doctor?', "It wasn't peeling well!"],
+    ['What do you call a sleeping cow?', 'A bull-dozer!'],
+    ['Why did the teddy bear say no to dessert?', 'It was already stuffed!'],
+    ['What has ears but cannot hear?', 'A cornfield!'],
+    ['What do you call a fish with no eyes?', 'A fsh!'],
+    ['Why are fish so smart?', 'They live in schools!'],
+    ['How do you make an octopus laugh?', 'With ten-tickles!'],
+    ['What do you call a pig that does karate?', 'A pork chop!'],
+    ['Why did the scarecrow win an award?', 'He was outstanding in his field!'],
+    ['What did the ocean say to the beach?', 'Nothing — it just waved!'],
+    ['What kind of tree fits in your hand?', 'A palm tree!'],
+    ['What do you call a train that sneezes?', 'An achoo-choo train!'],
+    ['What do elves learn in school?', 'The elf-abet!'],
+    ['What do snowmen eat for breakfast?', 'Frosted Flakes!'],
+    ['Why was the math book sad?', 'It had too many problems!'],
+    ['What do you call a dog magician?', 'A labracadabrador!'],
+    ["Why don't eggs tell jokes?", "They'd crack each other up!"],
+    ["What do you call cheese that isn't yours?", 'Nacho cheese!'],
+    ["What's a cat's favorite color?", 'Purr-ple!'],
+    ['Where do pencils go on vacation?', 'Pencil-vania!'],
+    ['Why did the kid bring a ladder to school?', 'To go to high school!'],
+    ['What does a cloud wear under its raincoat?', 'Thunderwear!'],
+    ['How does a penguin build its house?', 'Igloos it together!'],
+    ["What's a frog's favorite drink?", 'Croak-a-cola!'],
+    ['What do you call a duck that gets all A’s?', 'A wise quacker!'],
+    ['What did one plate say to the other plate?', "Dinner's on me!"],
+    ['Why did the cow go to outer space?', 'To see the moooon!'],
+    ['What do you call a shoe made from a banana?', 'A slipper!'],
+    ['What kind of music do mummies like?', 'Wrap music!'],
+    ["Why couldn't the pony sing?", 'It was a little hoarse!'],
+    ['What do you call a lazy kangaroo?', 'A pouch potato!'],
+    ["What is a tornado's favorite game?", 'Twister!'],
+    ["What's brown and sticky?", 'A stick!'],
+    ['Why did the tomato turn red?', 'It saw the salad dressing!'],
+    ['What do you call an alligator in a vest?', 'An investigator!'],
+    ["What's orange and sounds like a parrot?", 'A carrot!'],
+    ['What do you call a dinosaur that crashes his car?', 'Tyrannosaurus wrecks!'],
+    ['What did the left eye say to the right eye?', 'Between you and me, something smells!'],
+    ['Why do bees have sticky hair?', 'Because they use honeycombs!'],
+    ['What do you get when you cross a vampire and a snowman?', 'Frostbite!'],
+  ];
+
+  const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const dayNum = () => { const d = new Date(); return Math.floor(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 864e5); };
+  const wiki = {};   // title -> { img, extract } cache, survives re-renders
+  const SKULL = '<svg viewBox="0 0 100 100"><path d="M50 6C26 6 10 22 10 43c0 12 5 21 14 26v8c0 4 3 7 7 7h38c4 0 7-3 7-7v-8c9-5 14-14 14-26C90 22 74 6 50 6z" fill="#f7f3ea" stroke="#1e1e1e" stroke-width="5" stroke-linejoin="round"/><ellipse cx="34" cy="44" rx="11" ry="12" fill="#1e1e1e"/><ellipse cx="66" cy="44" rx="11" ry="12" fill="#1e1e1e"/><circle cx="38" cy="40" r="3.5" fill="#fff"/><circle cx="70" cy="40" r="3.5" fill="#fff"/><path d="M46 62l4-7 4 7z" fill="#1e1e1e"/><path d="M33 72h34" stroke="#1e1e1e" stroke-width="4" stroke-linecap="round"/><path d="M41 72v11M50 72v12M59 72v11" stroke="#1e1e1e" stroke-width="3.5" stroke-linecap="round"/><circle cx="22" cy="58" r="5" fill="#f2a7a0" opacity=".7"/><circle cx="78" cy="58" r="5" fill="#f2a7a0" opacity=".7"/></svg>';
+  const JARCSS = `
+    .jar { --cc:var(--gold); display:flex; flex-direction:column; align-items:center; }
+    .jar.c-red { --cc:var(--red); } .jar.c-blue { --cc:var(--blue); } .jar.c-green { --cc:var(--green); } .jar.c-purple { --cc:var(--purple); }
+    .jar .lid { width:268px; height:34px; background:var(--cc); border:5px solid var(--sh); border-radius:8px; margin-bottom:-3px; position:relative; z-index:2; box-shadow:4px 4px 0 var(--sh); }
+    .jar .glass { position:relative; width:312px; height:352px; border:6px solid var(--sh); border-top:none; border-radius:0 0 56px 56px; overflow:hidden; box-shadow:8px 8px 0 var(--sh);
+      background:linear-gradient(90deg, rgba(255,255,255,.26), rgba(255,255,255,.08) 40%, rgba(255,255,255,.18)); }
+    .jar .fill { position:absolute; left:0; right:0; top:0; bottom:6px; }
+    .jar .shine { position:absolute; left:18px; top:24px; width:16px; height:58%; border-radius:10px; background:rgba(255,255,255,.4); pointer-events:none; }
+    .jar .itm { position:absolute; display:flex; align-items:center; justify-content:center; line-height:1; transform:rotate(var(--r)); }
+    .jar .itm svg { width:100%; height:100%; }
+    .jar .itm.drop { animation: jdrop 1.15s cubic-bezier(.35,1.5,.55,1) .35s both; }
+    @keyframes jdrop { 0% { transform:translateY(-460px) rotate(calc(var(--r) - 240deg)); } 75% { transform:translateY(0) rotate(var(--r)); } 88% { transform:translateY(-22px) rotate(var(--r)); } 100% { transform:translateY(0) rotate(var(--r)); } }
+    .party .jar .lid { animation: lidpop 1.8s ease-in-out both; }
+    @keyframes lidpop { 0%, 100% { transform:none; } 12%, 70% { transform:translate(80px,-60px) rotate(28deg); } }
+`;
+  const PCSS = (P) => `
+    .party { position:fixed; inset:0; background:rgba(14,14,16,.95); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; font-family:Lexend, sans-serif; color:#fff; overflow:hidden;
+      --sh:#151618; --gold:${P.gold}; --red:${P.red}; --blue:${P.blue}; --green:${P.green}; --purple:${P.purple}; animation: pfade .3s ease-out; }
+    .party.out { opacity:0; transition:opacity .5s; }
+    .pt { font-size:62px; font-weight:800; text-shadow:4px 4px 0 #000; text-align:center; padding:0 40px; animation: ppop .6s cubic-bezier(.3,1.6,.5,1) both; }
+    .party.goal .pt { color:var(--gold); }
+    .ps { font-size:42px; font-weight:800; display:flex; align-items:center; gap:12px; animation: ppop .5s cubic-bezier(.3,1.6,.5,1) 1.2s both; }
+    .ps svg { width:46px; height:46px; }
+    .pj { transform:scale(.9); }
+    .conf i { position:absolute; top:-30px; border-radius:2px; animation-name:pfall; animation-timing-function:linear; animation-fill-mode:forwards; }
+    @keyframes pfall { to { transform:translate(var(--x), 112vh) rotate(var(--rot)); } }
+    @keyframes ppop { 0% { transform:scale(.2) rotate(-8deg); opacity:0; } 100% { transform:scale(1) rotate(0); opacity:1; } }
+    @keyframes pfade { from { opacity:0; } }
+    ${JARCSS}`;
+  const CID = 'boys-room-cast-hubmax';   // how this screen identifies itself to Plex
+  let HLS = null;
+  const loadHls = async () => HLS || (HLS = (await import('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.mjs')).default);
+  const VCSS = `
+    .vp { position:fixed; inset:0; background:#000; font-family:Lexend, sans-serif; color:#fff; user-select:none; -webkit-user-select:none; -webkit-tap-highlight-color:transparent; }
+    video, iframe { position:absolute; inset:0; width:100%; height:100%; border:0; background:#000; }
+    button { font:inherit; border:none; cursor:pointer; color:inherit; background:none; padding:0; -webkit-tap-highlight-color:transparent; }
+    .ui { position:absolute; inset:0; display:flex; flex-direction:column; justify-content:space-between; background:linear-gradient(rgba(0,0,0,.65), transparent 26%, transparent 68%, rgba(0,0,0,.75)); opacity:0; transition:opacity .3s; pointer-events:none; }
+    .ui.show { opacity:1; pointer-events:auto; }
+    .top { display:flex; align-items:center; gap:22px; padding:22px 26px; }
+    .x { width:78px; height:78px; border-radius:4px; background:#f0c04a; color:#1e1e1e; border:3px solid #1e1e1e; box-shadow:5px 5px 0 #1e1e1e; display:flex; align-items:center; justify-content:center; --mdc-icon-size:48px; flex:none; }
+    .x:active, .mid .pp:active { transform:translate(4px,4px); box-shadow:1px 1px 0 #1e1e1e; }
+    .tt { flex:1; font-size:28px; font-weight:800; text-shadow:0 2px 6px #000; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .app { font-size:18px; font-weight:700; padding:12px 18px; border-radius:4px; background:rgba(255,255,255,.18); flex:none; }
+    .mid { display:flex; justify-content:center; align-items:center; gap:80px; }
+    .mid button { width:112px; height:112px; border-radius:50%; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; --mdc-icon-size:64px; }
+    .mid .pp { width:150px; height:150px; border-radius:4px; background:#8cc78a; color:#1e1e1e; border:4px solid #1e1e1e; box-shadow:6px 6px 0 #1e1e1e; --mdc-icon-size:92px; }
+    .bot { display:flex; align-items:center; gap:22px; padding:0 34px 30px; font-size:22px; font-weight:700; font-variant-numeric:tabular-nums; text-shadow:0 2px 6px #000; }
+    .pb { flex:1; height:48px; display:flex; align-items:center; position:relative; }
+    .pb::before { content:''; position:absolute; left:0; right:0; height:12px; border-radius:6px; background:rgba(255,255,255,.3); }
+    .pf { position:relative; height:12px; border-radius:6px; background:#f0c04a; width:0; pointer-events:none; }
+    .msg { position:absolute; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column; gap:26px; font-size:28px; font-weight:700; text-align:center; pointer-events:none; padding:0 80px; }
+    .msg.on { display:flex; } .msg.err { pointer-events:auto; background:rgba(0,0,0,.8); }
+    .msg .row { display:flex; gap:22px; }
+    .msg .row button { padding:18px 28px; border-radius:4px; background:#f0c04a; color:#1e1e1e; border:3px solid #1e1e1e; font-size:22px; font-weight:800; }
+    .msg .row button + button { background:#e4e1d9; }
+    .spin { width:72px; height:72px; border-radius:50%; border:8px solid rgba(255,255,255,.25); border-top-color:#f0c04a; animation:sp 1s linear infinite; }
+    @keyframes sp { to { transform:rotate(360deg); } }
+    .ytbar { position:absolute; left:22px; top:22px; display:flex; gap:16px; align-items:center; }
+  `;
+  const SOUNDS = [["Cow", "🐄", "MOO!", "a/a5/Single_Cow_Moo.ogg", "gold"], ["Dog", "🐶", "WOOF!", "5/58/Barking_of_a_dog_2.ogg", "blue"], ["Cat", "🐱", "MEOW!", "0/0c/Meow_domestic_cat.ogg", "red"], ["Lion", "🦁", "ROAR!", "7/7d/Lion_raring-sound1TamilNadu178.ogg", "green"], ["Horse", "🐴", "NEIGH!", "d/db/Wiehern.ogg", "purple"], ["Duck", "🦆", "QUACK!", "f/fa/Anas_platyrhynchos_-_Mallard_-_XC62258.ogg", "green"], ["Pig", "🐷", "OINK!", "a/ac/Pig_grunt_-_Erdie.ogg", "red"], ["Sheep", "🐑", "BAA!", "1/13/Sheep_bleating.ogg", "purple"], ["Rooster", "🐓", "COCK-A-DOODLE!", "c/c5/Rooster_crowing.ogg", "gold"], ["Elephant", "🐘", "TOOT!", "4/40/Elephant_voice_-_trumpeting.ogg", "blue"], ["Frog", "🐸", "RIBBIT!", "9/9f/Single_Frog_Croak.oga", "blue"], ["Owl", "🦉", "HOO HOO!", "b/bf/Strix_aluco_male.oga", "gold"], ["Wolf", "🐺", "AWOOO!", "8/87/Wolf_howls.ogg", "purple"], ["Bear", "🐻", "GRRR!", "4/4e/Bear_growl.ogg", "red"], ["Monkey", "🐒", "OOH OOH!", "5/56/Pant-hoot_call_made_by_a_male_chimpanzee.ogg", "green"]];   // name, emoji, word, Wikimedia Commons path, colour
+
+  // Terrazzo background, same recipe as the family collage: linen base + scattered chips in the dashboard palette
+  const tzCache = {};
+  const terrazzo = (night) => {
+    if (tzCache[night]) return tzCache[night];
+    let s = 5; const rnd = () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const W = 1280, H = 800;
+    const pal = night ? ['#e8b84f', '#6fa8dc', '#d26b5f', '#7fa8b0', '#8d8a84', '#cdb68a'] : ['#c08f22', '#4f7cac', '#b5483d', '#5d7f86', '#5d5a54', '#d8c39a'];
+    let chips = '';
+    for (let i = 0; i < 260; i++) {
+      const x = rnd() * W, y = rnd() * H, r = rnd() < 0.75 ? 3 + rnd() * 5 : 8 + rnd() * 9, n = 4 + Math.floor(rnd() * 4), a0 = rnd() * 6.283;
+      const pts = [];
+      for (let k = 0; k < n; k++) { const rr = r * (0.55 + rnd() * 0.55), a = a0 + k * 6.283 / n; pts.push((x + rr * Math.cos(a)).toFixed(1) + ',' + (y + rr * Math.sin(a)).toFixed(1)); }
+      chips += `<polygon points="${pts.join(' ')}" fill="${pal[Math.floor(rnd() * pal.length)]}" fill-opacity="${((night ? 0.16 : 0.2) + rnd() * 0.14).toFixed(2)}"/>`;
+    }
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice">`
+      + `<filter id="n"><feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" stitchTiles="stitch"/>`
+      + `<feColorMatrix values="0 0 0 0 ${night ? 1 : 0.35} 0 0 0 0 ${night ? 1 : 0.3} 0 0 0 0 ${night ? 1 : 0.25} 0 0 0 ${night ? 0.05 : 0.08} 0"/></filter>`
+      + `<rect width="100%" height="100%" fill="${night ? '#2c2e32' : '#f6f3ec'}"/><rect width="100%" height="100%" filter="url(#n)"/>${chips}</svg>`;
+    return (tzCache[night] = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg));
+  };
+
+  // Big holidays for the countdown box (local dates; Easter and Thanksgiving are worked out each year)
+  const easter = (y) => { const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3),
+    h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451),
+    mo = Math.floor((h + l - 7 * m + 114) / 31), dy = ((h + l - 7 * m + 114) % 31) + 1; return new Date(y, mo - 1, dy); };
+  const nthWeekday = (y, mo, wd, n) => { const d = new Date(y, mo, 1); const off = (wd - d.getDay() + 7) % 7; return new Date(y, mo, 1 + off + 7 * (n - 1)); };
+  const holidays = (y) => [
+    { n: "Valentine's Day", e: '💖', c: 'red', d: new Date(y, 1, 14) },
+    { n: "St. Patrick's Day", e: '🍀', c: 'green', d: new Date(y, 2, 17) },
+    { n: 'Easter', e: '🐰', c: 'purple', d: easter(y) },
+    { n: 'the 4th of July', e: '🇺🇸', c: 'blue', d: new Date(y, 6, 4) },
+    { n: 'Halloween', e: '🎃', c: 'gold', d: new Date(y, 9, 31) },
+    { n: 'Thanksgiving', e: '🦃', c: 'gold', d: nthWeekday(y, 10, 4, 4) },
+    { n: 'Christmas', e: '🎄', c: 'red', d: new Date(y, 11, 25) },
+  ];
+  // Every countdown for the pop-up: big holidays, fun kid days and family birthdays (next date for each, soonest first)
+  const funDays = (y) => [
+    { n: 'Earth Day', e: '🌎', c: 'green', d: new Date(y, 3, 22) },
+    { n: "Mother's Day", e: '💐', c: 'purple', d: nthWeekday(y, 4, 0, 2) },
+    { n: "Father's Day", e: '👔', c: 'blue', d: nthWeekday(y, 5, 0, 3) },
+    { n: "New Year's Eve", e: '🎆', c: 'blue', d: new Date(y, 11, 31) },
+  ];
+  let BIRTHDAYS = []; // set from the card's birthdays config
+  const birthdays = (y) => BIRTHDAYS.map((b) => ({ n: `${b.who}'s Birthday`, e: b.e, c: b.c, bday: true, d: new Date(y, b.m, b.d), age: y - b.y, kid: b.y > 2010 }));
+  const allCountdowns = () => {
+    const t = new Date(); const today = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+    const best = {};
+    [t.getFullYear(), t.getFullYear() + 1].forEach((y) => holidays(y).concat(funDays(y), birthdays(y)).forEach((h) => {
+      if (h.d >= today && (!best[h.n] || h.d < best[h.n].d)) best[h.n] = h;
+    }));
+    return Object.values(best).map((h) => Object.assign({}, h, { days: Math.round((h.d - today) / 864e5) })).sort((a, b) => a.days - b.days);
+  };
+  const nextHoliday = () => {
+    const t = new Date(); const today = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+    const all = holidays(t.getFullYear()).concat(holidays(t.getFullYear() + 1));
+    const h = all.find((x) => x.d >= today);
+    return Object.assign({}, h, { days: Math.round((h.d - today) / 864e5) });
+  };
+
+  class BoysRoomCast extends HTMLElement {
+    setConfig(c) {
+      // Home-specific settings (speaker, Plex server, kids, music, birthdays, YouTube) come from the card's own config.
+      this._c = Object.assign({
+        entity: '',                 // the Cast hub this screen runs on
+        room: 'Kids Room',
+        server: '',                 // Plex server machine id
+        tv_library: '',
+        movie_library: '',
+        movie_ratings: ['G', 'TV-Y', 'TV-Y7', 'TV-G', 'PG'],
+        pg_genres: ['Animation', 'Family', 'Children', 'Kids'],   // PG movies only if they have one of these genres
+        hide: ['Family Guy', 'The Simpsons', 'King of the Hill', "Bob's Burgers", 'The Critic', 'Futurama', 'The Ren & Stimpy Show', 'Creature Commandos'],
+        idle_close_s: 180,
+        timer_entity: '',
+        kids: [],                   // [{ name, entity (input_number), item, color }]
+        goal_entity: '',
+        bedtime_entity: '',         // on = bedtime lock screen
+        unlock_entity: '',          // on = parent override for tonight
+        lock_entity: '',            // bedtime schedule + manual lock, combined
+        speaker: '',
+        speaker_name: 'Speaker',
+        speaker_host: '',           // the speaker's address, which serves the album art for each song in the list
+        max_volume: 0.35,      // the + button never goes past this
+        start_volume: 0.2,     // starting volume if the speaker is louder than the cap
+        music: [],                  // [{ name, emoji, type, id, color, art, ma (Music Assistant id, lists the songs) }]
+        sonos_albums: true,    // also show every album saved in Sonos favorites
+        ma_player: '',              // Music Assistant's player for the speaker
+        weather_entity: 'weather.forecast_home',
+        youtube: { app_name: 'youtube', playlist_id: '', videos: '' },
+        birthdays: [],              // [{ who, y, m (0-11), d, e (emoji), c (colour) }]
+      }, c || {});
+      BIRTHDAYS = this._c.birthdays || [];
+      if (!this._ddeBound) { this._ddeBound = true; window.addEventListener('ll-custom', (e) => { if (e.detail && e.detail.boys_weather) this._openWeather(); }); }
+      const S = 'plex://' + this._c.server;
+      this._tabs = [
+        { k: 'cont', g: 'tv', n: 'Keep Watching', emoji: '⏯️', ondeck: true },
+        { k: 'otv', g: 'tv', n: 'O TV', emoji: '🦖', coll: 'O TV' },
+        { k: 'rtv', g: 'tv', n: 'Russ TV', emoji: '🚀', coll: 'Russ TV' },
+        { k: 'yt', g: 'tv', n: 'Danny Go!', emoji: '🕺', youtube: true },
+        { k: 'tv', g: 'tv', n: 'All Kids TV', emoji: '📺', src: [S + '/' + this._c.tv_library, 'library'] },
+        { k: 'mov', g: 'mov', n: 'All Kids Movies', emoji: '🍿', movies: true },
+        { k: 'ball', g: 'mov', n: 'Ball is Life', emoji: '🏀', coll: 'Ball is Life' },
+        { k: 'anim', g: 'mov', n: 'Animated', emoji: '🎨', coll: 'Animation Studios' },
+        { k: 'dance', g: 'mov', n: 'Dance Party', emoji: '🕺', coll: 'Dance Party' },
+        { k: 'xmas', g: 'mov', n: 'Christmas', emoji: '🎄', coll: 'Christmas' },
+        { k: 'hween', g: 'mov', n: 'Halloweeners', emoji: '🎃', coll: 'Halloweeners' },
+      ];
+      this._cache = this._cache || {};
+      this._stack = this._stack || [];
+      if (!this.shadowRoot) {
+        this.attachShadow({ mode: 'open' });
+        this.shadowRoot.addEventListener('click', (e) => this._click(e));
+        this.shadowRoot.addEventListener('pointerdown', () => this._touch());
+        this.shadowRoot.addEventListener('scroll', () => this._touch(), true);
+      }
+    }
+    set hass(h) {
+      this._h = h;
+      const day = dayNum();
+      if (day !== this._day) { this._day = day; this._reveal = false; this._loadAnimal(); }
+      this._checkPoints();
+      this._render();
+    }
+    getCardSize() { return 10; }
+    connectedCallback() {
+      clearInterval(this._clk);
+      this._clk = setInterval(() => {
+        this._render();
+        const s = this.shadowRoot && this.shadowRoot.querySelector('.bsec');   // seconds tick without a full redraw
+        if (s) s.textContent = String(new Date().getSeconds()).padStart(2, '0');
+        const tn = this.shadowRoot && this.shadowRoot.querySelectorAll('.tnum');   // timer countdown ticks without a redraw
+        if (tn && tn.length) { const ts = this._timers(); tn.forEach((n) => { const t = ts[Number(n.dataset.i)]; if (t) n.textContent = this._fmt(this._tRem(t)); }); }
+      }, 1000);
+    }   // keeps the bedtime clock current
+    disconnectedCallback() { clearInterval(this._clk); }
+    _locked() { const l = this._st(this._c.lock_entity); if (l) return l.state === 'on'; const b = this._st(this._c.bedtime_entity), u = this._st(this._c.unlock_entity); return !!(b && b.state === 'on' && !(u && u.state === 'on')); }
+    _bedHtml2() {
+      const d = new Date(), h = d.getHours() % 12 || 12, m = String(d.getMinutes()).padStart(2, '0');
+      return `<div class="bed" data-act="wig">${this._sky()}<div class="bclock"><span class="btime">${h}:${m}</span><span class="bsec">${String(d.getSeconds()).padStart(2, '0')}</span></div>
+        <div class="shoutwrap"></div><div class="block"><ha-icon icon="mdi:lock"></ha-icon></div></div>`;
+    }
+    // Taps on the bedtime screen work on the live DOM (no redraw), so the animations never restart or blink.
+    _bedTap() {
+      const R = this.shadowRoot, now = Date.now();
+      const lock = R.querySelector('.block');
+      if (lock) { lock.classList.remove('wig', 'fade'); void lock.offsetWidth; lock.classList.add('wig'); }
+      clearTimeout(this._wigT); clearTimeout(this._wigT2);
+      this._wigT = setTimeout(() => { const l = this.shadowRoot.querySelector('.block'); if (l) l.classList.add('fade'); }, 1600);          // lock lingers, then fades
+      this._wigT2 = setTimeout(() => { const l = this.shadowRoot.querySelector('.block'); if (l) l.classList.remove('wig', 'fade'); }, 2200);
+      this._taps = (this._taps || []).filter((t) => now - t < 2500).concat(now);
+      if (this._taps.length < 3 || this._shout) return;
+      this._taps = []; this._shout = true;
+      const bed = R.querySelector('.bed'), wrap = R.querySelector('.shoutwrap');
+      const cols = ['#e8b84f', '#d26b5f', '#6fa8dc', '#7fb77e'];
+      if (wrap) wrap.innerHTML = `<div class="shout">${'GO TO BED!'.split('').map((c, i) => `<span style="animation-delay:${i * 45}ms, ${550 + i * 45}ms;color:${cols[i % 4]}">${c === ' ' ? '&nbsp;' : c}</span>`).join('')}</div><div class="zz">😴🛏️</div>`;
+      if (bed) bed.classList.add('shouting');
+      clearTimeout(this._shoutT); clearTimeout(this._shoutT2);
+      this._shoutT = setTimeout(() => { const b = this.shadowRoot.querySelector('.bed'); if (b) b.classList.add('fading'); }, 3600);   // stays up ~4 s, then fades
+      this._shoutT2 = setTimeout(() => {
+        this._shout = false; const b = this.shadowRoot.querySelector('.bed'), w = this.shadowRoot.querySelector('.shoutwrap');
+        if (b) b.classList.remove('shouting', 'fading'); if (w) w.innerHTML = ''; this._render();
+      }, 4300);
+    }
+    _bedHtml() {
+      const d = new Date(), h = d.getHours() % 12 || 12, m = String(d.getMinutes()).padStart(2, '0');
+      const cols = ['#e8b84f', '#d26b5f', '#6fa8dc', '#7fb77e'];
+      const shout = this._shout ? `<div class="shout">${'GO TO BED!'.split('').map((c, i) => `<span style="animation-delay:${i * 45}ms, ${500 + i * 45}ms;color:${cols[i % 4]}">${c === ' ' ? '&nbsp;' : c}</span>`).join('')}</div><div class="zz">😴🛏️</div>` : '';
+      return `<div class="bed" data-act="wig">${shout || `<div class="bclock"><span class="btime">${h}:${m}</span><span class="bsec">${String(d.getSeconds()).padStart(2, '0')}</span></div>`}
+        <div class="block ${this._wig ? 'wig' : ''}"><ha-icon icon="mdi:lock"></ha-icon></div></div>`;
+    }
+    _st(id) { return this._h && this._h.states[id]; }
+    _pal() {
+      const n = this._st('binary_sensor.dashboard_night');
+      return (!n || n.state === 'on')
+        ? { night: true, bg: '#303237', tile: '#45484f', text: '#f3efe7', muted: '#bab6ae', sh: '#151618', line: 'rgba(255,255,255,0.18)',
+            gold: '#e8b84f', red: '#d26b5f', blue: '#6fa8dc', green: '#7fb77e', purple: '#b48ad6', ink: '#1e1e1e' }
+        : { night: false, bg: '#f6f3ec', tile: '#e4e1d9', text: '#1e1e1e', muted: '#5d5a54', sh: '#1e1e1e', line: 'rgba(0,0,0,0.15)',
+            gold: '#f0c04a', red: '#e3725f', blue: '#7db4e6', green: '#8cc78a', purple: '#c39be6', ink: '#1e1e1e' };
+    }
+    _animal() { return ANIMALS[(this._day * 7 + 3) % ANIMALS.length]; }
+    _joke() { return JOKES[(this._day * 11 + 5) % JOKES.length]; }
+    async _loadAnimal() {
+      const a = this._animal(); if (wiki[a[0]]) return;
+      wiki[a[0]] = { loading: true };
+      try {
+        const r = await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(a[0]));
+        const j = await r.json();
+        wiki[a[0]] = { img: (j.originalimage && j.originalimage.source) || (j.thumbnail && j.thumbnail.source) || '' };
+      } catch (e) { wiki[a[0]] = { img: '' }; }
+      this._key = null; this._render();
+    }
+
+    // ---------- Plex ----------
+    async _browse(id, type) {
+      const key = type + '|' + id;
+      if (this._cache[key]) return this._cache[key];
+      const r = await this._h.callWS({ type: 'media_player/browse_media', entity_id: this._c.entity, media_content_type: type, media_content_id: id });
+      const hide = new Set(this._c.hide.map((x) => x.toLowerCase().trim()));
+      const kids = (r.children || []).filter((x) => x.media_class !== 'directory' && (x.can_play || x.can_expand) && !hide.has(String(x.title || '').toLowerCase().trim())
+        && !hide.has(String(x.title || '').split(' - ')[0].toLowerCase().trim()));
+      const out = { title: r.title, items: kids, all: r.children || [] };
+      this._cache[key] = out;
+      return out;
+    }
+    async _plex() {       // server address + token, taken from a poster URL HA already hands out
+      if (this._px) return this._px;
+      const r = await this._browse('plex://' + this._c.server + '/' + this._c.tv_library, 'library');
+      const t = (r.all.find((x) => x.thumbnail && x.thumbnail.startsWith('http')) || {}).thumbnail;
+      if (!t) throw new Error('No Plex address found');
+      const u = new URL(t);
+      this._px = { base: u.origin, tok: u.searchParams.get('X-Plex-Token') };
+      return this._px;
+    }
+    async _movies() {
+      if (this._cache.movies) return this._cache.movies;
+      const { base, tok } = await this._plex();
+      const q = new URLSearchParams({ type: '1', contentRating: this._c.movie_ratings.join(','), sort: 'titleSort', 'X-Plex-Token': tok });
+      const r = await fetch(`${base}/library/sections/${this._c.movie_library}/all?${q}`, { headers: { Accept: 'application/json' } });
+      if (!r.ok) throw new Error('Plex said ' + r.status);
+      const md = ((await r.json()).MediaContainer || {}).Metadata || [];
+      const g = new RegExp(this._c.pg_genres.join('|'), 'i');
+      const items = md
+        .filter((m) => m.contentRating !== 'PG' || (m.Genre || []).some((x) => g.test(x.tag)))
+        .map((m) => ({
+          title: m.title, media_class: 'movie', media_content_type: 'movie', can_play: true, can_expand: false,
+          media_content_id: 'plex://' + this._c.server + '/' + m.ratingKey,
+          thumbnail: m.thumb ? `${base}/photo/:/transcode?width=320&height=480&minSize=1&upscale=1&url=${encodeURIComponent(m.thumb)}&X-Plex-Token=${tok}` : '',
+        }));
+      this._cache.movies = { items };
+      return this._cache.movies;
+    }
+    _fromPlex(m, base, tok) {
+      const tc = (p, w, h) => p ? `${base}/photo/:/transcode?width=${w}&height=${h}&minSize=1&upscale=1&url=${encodeURIComponent(p)}&X-Plex-Token=${tok}` : '';
+      const show = m.type === 'show', ep = m.type === 'episode';
+      return { title: m.title, sub: ep ? (m.grandparentTitle || '') + (m.parentIndex != null && m.index != null ? ` · S${m.parentIndex} E${m.index}` : '') : '',
+        media_class: show ? 'tv_show' : m.type, media_content_type: show ? 'show' : m.type, can_play: true, can_expand: show || m.type === 'season',
+        media_content_id: 'plex://' + this._c.server + '/' + m.ratingKey,
+        thumbnail: ep ? tc(m.thumb || m.art, 480, 270) : tc(m.thumb, 320, 480),
+        badge: ep ? tc(m.grandparentThumb, 120, 180) : '' };
+    }
+    async _onDeck() {     // Keep Watching: next-up and part-watched episodes from Kid TV, with the show's poster
+      if (this._cache.ondeck) return this._cache.ondeck;
+      const { base, tok } = await this._plex();
+      const r = await fetch(`${base}/library/sections/${this._c.tv_library}/onDeck?X-Plex-Token=${tok}`, { headers: { Accept: 'application/json' } });
+      if (!r.ok) throw new Error('Plex said ' + r.status);
+      const hide = new Set(this._c.hide.map((x) => x.toLowerCase().trim()));
+      const items = (((await r.json()).MediaContainer || {}).Metadata || [])
+        .filter((m) => !hide.has(String(m.grandparentTitle || '').toLowerCase().trim())).map((m) => this._fromPlex(m, base, tok));
+      return (this._cache.ondeck = { items });
+    }
+    async _collection(name, g) {     // a Plex collection by name, looked up in the Kid TV and Movies libraries
+      const ck = 'coll|' + g + '|' + name; if (this._cache[ck]) return this._cache[ck];
+      const { base, tok } = await this._plex();
+      const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const H = { headers: { Accept: 'application/json' } };
+      let hit = null;
+      // movie tabs look in Movies first, TV tabs in Kid TV first (both libraries can have a "Christmas")
+      for (const lib of g === 'mov' ? [this._c.movie_library, this._c.tv_library] : [this._c.tv_library, this._c.movie_library]) {
+        const r = await fetch(`${base}/library/sections/${lib}/collections?X-Plex-Token=${tok}`, H);
+        if (!r.ok) continue;
+        const md = ((await r.json()).MediaContainer || {}).Metadata || [];
+        hit = md.find((m) => norm(m.title) === norm(name)) || md.find((m) => norm(m.title).startsWith(norm(name))) || md.find((m) => norm(m.title).length > 4 && norm(name).startsWith(norm(m.title)));
+        if (hit) break;
+      }
+      if (!hit) throw new Error(`No Plex collection called "${name}"`);
+      const r2 = await fetch(`${base}/library/collections/${hit.ratingKey}/children?X-Plex-Token=${tok}`, H);
+      if (!r2.ok) throw new Error('Plex said ' + r2.status);
+      const items = (((await r2.json()).MediaContainer || {}).Metadata || []).map((m) => this._fromPlex(m, base, tok));
+      return (this._cache[ck] = { items });
+    }
+    _cur() { return this._stack.length ? this._stack[this._stack.length - 1] : null; }
+    async _load(force) {
+      const tok = (this._tok = (this._tok || 0) + 1);
+      this._sel = null; this._err = null; this._items = null; this._key = null; this._render();
+      try {
+        const cur = this._cur(), t = this._tabs.find((x) => x.k === this._tab);
+        if (force) { if (cur) delete this._cache[cur.type + '|' + cur.id]; else if (t.movies) delete this._cache.movies; else if (t.coll) delete this._cache['coll|' + t.g + '|' + t.coll]; else if (t.ondeck) delete this._cache.ondeck; else delete this._cache[t.src[1] + '|' + t.src[0]]; }
+        const res = cur ? await this._browse(cur.id, cur.type) : t.movies ? await this._movies() : t.coll ? await this._collection(t.coll, t.g) : t.ondeck ? await this._onDeck() : await this._browse(t.src[0], t.src[1]);
+        if (tok !== this._tok) return;
+        this._items = res.items;
+      } catch (e) {
+        if (tok !== this._tok) return;
+        this._err = (e && e.message) || 'Plex is not responding';
+      }
+      this._key = null; this._render();
+    }
+    _wide(x) { return x.media_class === 'episode' || x.media_content_type === 'episode'; }
+    _playable(x) { return ['movie', 'episode', 'video', 'clip'].includes(x.media_content_type) || (x.can_play && !x.can_expand); }
+    async _play(x, shuffle) {
+      if (this._playing) return;
+      this._playing = true; this._key = null; this._render();
+      const id = x.media_content_id;
+      const call = (mid) => this._h.callService('media_player', 'play_media', { entity_id: this._c.entity, media_content_id: mid, media_content_type: x.media_content_type });
+      try {
+        if (shuffle) await call(id + (id.includes('?') ? '&' : '?') + 'shuffle=1');
+        else { try { await call(id + (id.includes('?') ? '&' : '?') + 'resume=1'); } catch (e) { await call(id); } }
+        this._closePanel();
+      } catch (e) { this._err = 'Could not start: ' + ((e && e.message) || e); }
+      this._playing = false; this._key = null; this._render();
+    }
+    // ---------- music (Sonos) ----------
+    async _loadAlbums() {
+      if (!this._c.sonos_albums || this._albums) return;
+      this._albums = [];
+      try {
+        const fav = await this._h.callWS({ type: 'media_player/browse_media', entity_id: this._c.speaker, media_content_type: 'favorites', media_content_id: '' });
+        const folder = (fav.children || []).find((x) => /album/i.test(x.media_content_id || '') || /^albums?$/i.test(x.title || ''));
+        if (folder) {
+          const r = await this._h.callWS({ type: 'media_player/browse_media', entity_id: this._c.speaker, media_content_type: folder.media_content_type, media_content_id: folder.media_content_id });
+          const have = new Set(this._c.music.map((m) => m.name.toLowerCase()));
+          this._albums = (r.children || []).filter((x) => x.can_play && !have.has(String(x.title).toLowerCase()))
+            .map((x) => ({ name: x.title, emoji: '💿', type: x.media_content_type, id: x.media_content_id, art: x.thumbnail || '', color: 'green' }));
+        }
+      } catch (e) { /* no album favorites — fine */ }
+      this._key = null; this._render();
+    }
+    _musicList() { return this._c.music.concat(this._albums || []); }
+    _vol() { const s = this._st(this._c.speaker); return s ? (s.attributes.volume_level || 0) : 0; }
+    async _playMusic(m) {
+      if (this._playing) return;
+      this._playing = m.name; this._key = null; this._render();
+      const sp = this._c.speaker, s = this._st(sp);
+      try {
+        // play in the Hallway only: drop it out of any group with the kitchen / courtyard first
+        const grp = (s && s.attributes.group_members) || [];
+        if (grp.length > 1) { await this._h.callService('media_player', 'unjoin', { entity_id: sp }); await new Promise((r) => setTimeout(r, 1200)); }
+        if (this._vol() > this._c.max_volume) await this._h.callService('media_player', 'volume_set', { entity_id: sp, volume_level: this._c.start_volume });
+        await this._h.callService('media_player', 'play_media', { entity_id: sp, media_content_type: m.type, media_content_id: m.id, enqueue: 'replace' });
+        this._qName = m.name; this._queue = null;
+        [1500, 4500].forEach((t) => setTimeout(() => this._loadQueue(), t));   // the queue fills in over a few seconds
+      } catch (e) { this._musicErr = 'Could not start: ' + ((e && e.message) || e); }
+      this._playing = false; this._key = null; this._render();
+    }
+    async _loadQueue() {
+      try {
+        const r = await this._h.callService('sonos', 'get_queue', {}, { entity_id: this._c.speaker }, false, true);
+        this._queue = ((r && r.response) || {})[this._c.speaker] || [];
+      } catch (e) { this._queue = []; }
+      this._key = null; this._render();
+    }
+    _volStep(d) {
+      const cap = this._c.max_volume, v = Math.round(Math.max(0, Math.min(cap, this._vol() + d)) * 100) / 100;
+      this._h.callService('media_player', 'volume_set', { entity_id: this._c.speaker, volume_level: v });
+    }
+    _musicHtml() {
+      const s = this._st(this._ctlEnt()) || { state: 'unavailable', attributes: {} }, a = s.attributes;
+      const on = ['playing', 'paused', 'buffering'].includes(s.state) && a.media_title;
+      const cap = this._c.max_volume, v = Math.min(1, (a.volume_level || 0) / cap), bars = 8;
+      const meter = Array.from({ length: bars }, (_, i) => `<span class="${i < Math.round(v * bars) ? 'f' : ''}" style="height:${30 + i * 8}%"></span>`).join('');
+      const tiles = this._musicList().map((m, i) => `<button class="mt ${m.color || 'gold'} ${this._playing === m.name ? 'busy' : ''} ${this._msel === i ? 'sel' : ''}" data-act="music" data-i="${i}">
+          <div class="mart">${m.art ? `<img src="${esc(m.art)}" onerror="this.remove()">` : ''}<span class="memo">${m.emoji || '🎵'}</span></div>
+          <div class="mname">${esc(m.name)}</div></button>`).join('');
+      const qp = a.queue_position != null ? a.queue_position - 1 : -1;   // Sonos reports this 1-based; play_queue is 0-based
+      const ql = this._msel != null ? this._collHtml(a) : this._queue && this._queue.length ? `<div class="ql"><div class="qh">🎵 ${esc(this._qName || 'Up next')}</div><div class="qs">`
+        + this._queue.map((t, i) => `<button class="qt ${qp === i ? 'on' : ''}" data-act="qt" data-i="${i}"><span class="qn">${qp === i ? '♪' : i + 1}</span>`
+          + `<span class="qa"><img loading="lazy" src="http://${this._c.speaker_host}:1400/getaa?s=1&u=${encodeURIComponent(t.media_content_id || '')}" onerror="this.remove()"></span>`
+          + `<span class="qx"><b>${esc(t.media_title)}</b><small>${esc(t.media_artist || '')}</small></span></button>`).join('') + '</div></div>' : '';
+      const np = `<div class="np"><div class="nleft">
+          <div class="nart">${on && a.entity_picture ? `<img src="${esc(a.entity_picture)}" onerror="this.remove()">` : '<span>🎵</span>'}</div>
+          <div class="ntext"><div class="nk">${on ? (s.state === 'paused' ? 'Paused' : 'Now playing') : 'Nothing playing'} · ${esc(this._c.speaker_name)}</div>
+            <div class="nt">${on ? esc(a.media_title) : 'Pick some music! 👇'}</div><div class="na">${on ? esc(a.media_artist || a.media_album_name || '') : ''}</div></div></div>
+          <div class="ctl">
+            <button class="cb sm ${a.shuffle ? 'on' : ''}" data-act="shuf" ${on ? '' : 'disabled'}><ha-icon icon="mdi:shuffle-variant"></ha-icon></button>
+            <button class="cb" data-act="prev" ${on ? '' : 'disabled'}><ha-icon icon="mdi:skip-previous"></ha-icon></button>
+            <button class="cb big" data-act="pp" ${on ? '' : 'disabled'}><ha-icon icon="${s.state === 'playing' ? 'mdi:pause' : 'mdi:play'}"></ha-icon></button>
+            <button class="cb" data-act="next" ${on ? '' : 'disabled'}><ha-icon icon="mdi:skip-next"></ha-icon></button>
+          </div>
+          <div class="vol">
+            <button class="cb" data-act="vdn"><ha-icon icon="mdi:volume-minus"></ha-icon></button>
+            <div class="meter">${meter}</div>
+            <button class="cb" data-act="vup" ${a.volume_level >= cap - 0.005 ? 'disabled' : ''}><ha-icon icon="mdi:volume-plus"></ha-icon></button>
+          </div></div>`;
+      return `<div class="panel music ${this._enter ? 'enter' : ''}"><div class="hdr"><span class="h1">Music 🎶</span><span class="hint">plays in the ${esc(this._c.speaker_name)}</span>
+          <button class="x" data-act="close"><ha-icon icon="mdi:close"></ha-icon></button></div>
+        ${this._musicErr ? `<div class="merr">${esc(this._musicErr)}</div>` : ''}
+        <div class="mbody"><div class="scroll"><div class="mgrid" style="grid-template-columns:repeat(${ql ? 4 : Math.max(5, Math.ceil(this._musicList().length / 2))}, minmax(0, 1fr))">${tiles}</div></div>${ql}</div>${np}</div>`;
+    }
+    _ctlEnt() { const m = this._st(this._c.ma_player); return m && m.attributes.app_id === 'music_assistant' && m.state !== 'off' ? this._c.ma_player : this._c.speaker; }
+    async _selectMusic(i) {
+      const m = this._musicList()[i]; if (!m) return;
+      if (!m.ma) { this._playMusic(m); return; }   // Sonos-only favorite: just play it
+      this._msel = i; this._mtracks = null; this._mErr = null; this._key = null; this._render();
+      const tok = (this._mtok = (this._mtok || 0) + 1);
+      try {
+        const r = await this._h.callWS({ type: 'media_player/browse_media', entity_id: this._c.ma_player, media_content_type: m.ma.includes('/album/') ? 'album' : 'playlist', media_content_id: m.ma });
+        if (tok !== this._mtok) return;
+        this._mtracks = (r.children || []).filter((x) => x.can_play);
+      } catch (e) { if (tok === this._mtok) this._mErr = (e && e.message) || 'Could not load the songs'; }
+      this._key = null; this._render();
+    }
+    async _maPlay(ids, shuffle, label) {
+      if (this._playing) return;
+      this._playing = label || true; this._musicErr = null; this._key = null; this._render();
+      const sp = this._c.speaker, s = this._st(sp), mp = this._c.ma_player;
+      try {
+        const grp = (s && s.attributes.group_members) || [];   // Hallway only — leave the kitchen/courtyard group first
+        if (grp.length > 1) { await this._h.callService('media_player', 'unjoin', { entity_id: sp }); await new Promise((r) => setTimeout(r, 1200)); }
+        if (this._vol() > this._c.max_volume) await this._h.callService('media_player', 'volume_set', { entity_id: sp, volume_level: this._c.start_volume });
+        await this._h.callService('media_player', 'shuffle_set', { entity_id: mp, shuffle: !!shuffle });
+        await this._h.callService('music_assistant', 'play_media', { entity_id: mp, media_id: ids, enqueue: 'replace' });
+      } catch (e) { this._musicErr = 'Could not start: ' + ((e && e.message) || e); }
+      this._playing = false; this._key = null; this._render();
+    }
+    _collHtml(a) {
+      const m = this._musicList()[this._msel] || {}, cur = String(a.media_title || '');
+      const isCur = (t) => cur && (t.title === cur || String(t.title).endsWith(' - ' + cur));
+      const split = (t) => { const s = String(t.title || ''), k = s.indexOf(' - '); return k > 0 ? [s.slice(k + 3), s.slice(0, k)] : [s, '']; };
+      let rows;
+      if (this._mErr) rows = `<div class="qmsg">${esc(this._mErr)}</div>`;
+      else if (!this._mtracks) rows = `<div class="qmsg"><div class="spin"></div></div>`;
+      else rows = this._mtracks.map((t, i) => { const [ti, ar] = split(t); return `<button class="qt ${isCur(t) ? 'on' : ''}" data-act="mtr" data-i="${i}"><span class="qn">${isCur(t) ? '♪' : i + 1}</span>`
+        + `<span class="qa">${t.thumbnail ? `<img loading="lazy" src="${esc(t.thumbnail)}" onerror="this.remove()">` : ''}</span><span class="qx"><b>${esc(ti)}</b><small>${esc(ar)}</small></span></button>`; }).join('');
+      return `<div class="ql"><div class="qhead"><div class="qh">${esc(m.emoji || '🎵')} ${esc(m.name || '')}</div>
+        <div class="qbtns"><button class="qb go" data-act="mplay"><ha-icon icon="mdi:play"></ha-icon>Play</button><button class="qb" data-act="mshuf"><ha-icon icon="mdi:shuffle-variant"></ha-icon>Shuffle</button></div></div>
+        <div class="qs">${rows}</div></div>`;
+    }
+    // ---------- weather pop-up ----------
+    async _openWeather() {
+      if (this._locked()) return;
+      this._enter = true; this._panel = 'weather'; this._wx = this._wx || null; this._touch(); this._key = null; this._render();
+      try {
+        const get = async (type) => { const r = await this._h.callService('weather', 'get_forecasts', { type }, { entity_id: this._c.weather_entity }, false, true);
+          return (((r && r.response) || {})[this._c.weather_entity] || {}).forecast || []; };
+        const [hourly, daily] = await Promise.all([get('hourly'), get('daily')]);
+        this._wx = { hourly, daily, t: Date.now() };
+      } catch (e) { this._wx = { err: (e && e.message) || 'No forecast right now' }; }
+      this._key = null; this._render();
+    }
+    _wxIcon(cond, night, size) {
+      const m = { 'clear-night': 'clear-night', 'cloudy': 'cloudy', 'exceptional': 'not-available', 'fog': night ? 'fog-night' : 'fog-day', 'hail': 'hail', 'lightning': 'thunderstorms', 'lightning-rainy': 'thunderstorms-rain',
+        'partlycloudy': night ? 'partly-cloudy-night' : 'partly-cloudy-day', 'pouring': 'extreme-rain', 'rainy': 'rain', 'snowy': 'snow', 'snowy-rainy': 'sleet', 'sunny': night ? 'clear-night' : 'clear-day', 'windy': 'wind', 'windy-variant': 'wind' };
+      return `<img class="wxi" style="width:${size}px;height:${size}px" src="https://bmcdn.nl/assets/weather-icons/v2.0/fill/${m[cond] || 'not-available'}.svg" onerror="this.style.visibility='hidden'">`;
+    }
+    _weatherHtml() {
+      const w = this._st(this._c.weather_entity) || { state: '', attributes: {} }, A = w.attributes, sun = this._st('sun.sun');
+      const nightNow = sun && sun.state === 'below_horizon';
+      const tNow = parseFloat(((this._c.station && this._st(this._c.station + 'temperature')) || {}).state); // optional weather station prefix
+      const temp = Math.round(isNaN(tNow) ? A.temperature : tNow);
+      const nice = (c) => ({ 'clear-night': 'Clear night', partlycloudy: 'Partly cloudy', 'lightning-rainy': 'Stormy', 'snowy-rainy': 'Sleet', 'windy-variant': 'Windy', pouring: 'Pouring rain' }[c] || (c ? c[0].toUpperCase() + c.slice(1) : ''));
+      const X = this._wx;
+      let body;
+      if (!X) body = `<div class="msg"><div class="spin"></div><div>Checking the sky…</div></div>`;
+      else if (X.err) body = `<div class="msg"><span class="bigmsg">🌫️</span><div>No forecast right now.<br><small>${esc(X.err)}</small></div></div>`;
+      else {
+        const hrs = X.hourly.slice(0, 12).map((h, i) => { const d = new Date(h.datetime), hr = d.getHours(), n = hr < 6 || hr >= 18;
+          return `<div class="wh"><div class="wht">${i === 0 ? 'Now' : (hr % 12 || 12) + (hr < 12 ? 'am' : 'pm')}</div>${this._wxIcon(h.condition, n, 44)}<div class="whd">${Math.round(h.temperature)}°</div>`
+            + `${h.precipitation_probability != null ? `<div class="whp">💧${Math.round(h.precipitation_probability)}%</div>` : ''}</div>`; }).join('');
+        const lo = Math.min(...X.daily.slice(0, 7).map((d) => d.templow != null ? d.templow : d.temperature)), hi = Math.max(...X.daily.slice(0, 7).map((d) => d.temperature));
+        const days = X.daily.slice(0, 7).map((d, i) => { const dt = new Date(d.datetime), l = d.templow != null ? d.templow : d.temperature;
+          const L = ((l - lo) / Math.max(1, hi - lo)) * 100, H = ((d.temperature - lo) / Math.max(1, hi - lo)) * 100;
+          return `<div class="wd"><div class="wdn">${i === 0 ? 'Today' : dt.toLocaleDateString('en-US', { weekday: 'short' })}</div>${this._wxIcon(d.condition === 'clear-night' ? 'sunny' : d.condition, false, 40)}`
+            + `<div class="wdp">${d.precipitation_probability ? '💧' + Math.round(d.precipitation_probability) + '%' : ''}</div><div class="wdl">${Math.round(l)}°</div>`
+            + `<div class="wdb"><span style="left:${L}%;width:${Math.max(4, H - L)}%"></span></div><div class="wdh">${Math.round(d.temperature)}°</div></div>`; }).join('');
+        body = `<div class="wsec">⏰ Next hours</div><div class="whs">${hrs}</div><div class="wsec">📅 This week</div><div class="wds">${days}</div>`;
+      }
+      return `<div class="panel weather ${this._enter ? 'enter' : ''}"><div class="hdr"><div class="wnow">${this._wxIcon(w.state, nightNow, 72)}<span class="wt">${isNaN(temp) ? '—' : temp + '°'}</span>`
+        + `<span class="wc">${esc(nice(w.state))}<small>${A.humidity != null ? '💧 ' + Math.round(A.humidity) + '% humidity' : ''}${A.wind_speed != null ? ' · 🌬️ ' + Math.round(A.wind_speed) + ' ' + (A.wind_speed_unit || 'mph') : ''}</small></span></div>`
+        + `<button class="x" data-act="close"><ha-icon icon="mdi:close"></ha-icon></button></div><div class="scroll">${body}</div></div>`;
+    }
+    // ---------- in-dashboard video player: Plex (HLS stream) and YouTube (embed) ----------
+    _hms(s) { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; }
+    _vMount(html) {
+      if (!this._vHost) {   // lives on <body>, outside the card, so the card's redraws never interrupt the video
+        const host = document.createElement('div'); host.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#000;';
+        this._vRoot = host.attachShadow({ mode: 'open' }); document.body.appendChild(host); this._vHost = host;
+        this._vRoot.addEventListener('click', (e) => this._vClick(e));
+      }
+      this._vRoot.innerHTML = `<style>${VCSS}</style>${html}`;
+      return this._vRoot;
+    }
+    _vTeardown() {
+      const s = this._vState; clearInterval(this._vTick); clearTimeout(this._vUiT);
+      if (s && s.kind === 'plex' && s.md) { this._vTimeline('stopped'); fetch(`${s.base}/video/:/transcode/universal/stop?session=${s.sid}&X-Plex-Token=${s.tok}`).catch(() => {}); }
+      if (this._hls) { try { this._hls.destroy(); } catch (x) {} this._hls = null; }
+      const v = this._vRoot && this._vRoot.querySelector('video'); if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (x) {} }
+    }
+    _vClose() { this._vTeardown(); if (this._vHost) this._vHost.remove(); this._vHost = this._vRoot = this._vState = null; this._touch(); }
+    async _vPlex(x, shuffle) {
+      if (this._playing) return;
+      this._playing = true; this._key = null; this._render();
+      try {
+        const { base, tok } = await this._plex();
+        const get = async (p) => { const r = await fetch(`${base}${p}${p.includes('?') ? '&' : '?'}X-Plex-Token=${tok}`, { headers: { Accept: 'application/json' } }); if (!r.ok) throw new Error('Plex said ' + r.status); return (await r.json()).MediaContainer || {}; };
+        const rk = String(x.media_content_id || '').split('?')[0].split('/').pop();
+        let md = ((await get('/library/metadata/' + rk)).Metadata || [])[0], leaves = null;
+        if (!md) throw new Error('Could not find that one');
+        if (md.type === 'show' || md.type === 'season') {
+          leaves = (await get('/library/metadata/' + rk + '/allLeaves')).Metadata || [];
+          if (!leaves.length) throw new Error('No episodes');
+          md = shuffle ? leaves[Math.floor(Math.random() * leaves.length)] : (leaves.find((ep) => !ep.viewCount) || leaves[0]);
+        }
+        this._vTeardown();
+        this._vState = { kind: 'plex', base, tok, get, shuffle, leaves };
+        this._vPlay(md, shuffle ? 0 : null);
+      } catch (e) { this._err = 'Could not play here: ' + ((e && e.message) || e); }
+      this._playing = false; this._key = null; this._render();
+    }
+    async _vPlay(md, startSec, forceHls) {
+      const s = this._vState; if (!s) return;
+      this._vTeardown();
+      const dur = (md.duration || 0) / 1000;
+      let off = startSec != null ? startSec : (md.viewOffset || 0) / 1000;
+      if (dur && off > dur * 0.95) off = 0;
+      const start = Math.max(0, Math.floor(off)), part = md.Media && md.Media[0] && md.Media[0].Part && md.Media[0].Part[0], direct = !forceHls && !!(part && part.key);
+      Object.assign(s, { md, dur, direct, off: direct ? 0 : start, sid: 'brc' + Date.now().toString(36) });
+      const title = md.type === 'episode' ? `${md.grandparentTitle || ''} · ${md.title}` : md.title;
+      const r = this._vMount(`<div class="vp"><video playsinline></video>
+        <div class="msg on"><div class="spin"></div></div>
+        <div class="ui"><div class="top"><button class="x" data-v="close"><ha-icon icon="mdi:close"></ha-icon></button><div class="tt">${esc(title)}</div><button class="app" data-v="app">Plex app</button></div>
+          <div class="mid"><button data-v="back"><ha-icon icon="mdi:rewind-10"></ha-icon></button><button class="pp" data-v="pp"><ha-icon icon="mdi:pause"></ha-icon></button><button data-v="fwd"><ha-icon icon="mdi:fast-forward-30"></ha-icon></button></div>
+          <div class="bot"><span class="cur">${this._hms(s.off)}</span><div class="pb" data-v="seek"><div class="pf"></div></div><span class="dur">${this._hms(dur)}</span></div></div></div>`);
+      const v = r.querySelector('video');
+      const q = new URLSearchParams({ path: '/library/metadata/' + md.ratingKey, mediaIndex: '0', partIndex: '0', protocol: 'hls', fastSeek: '1', directPlay: '0', directStream: '1',
+        directStreamAudio: '1', videoQuality: '100', videoResolution: '1280x720', maxVideoBitrate: '4000', audioBoost: '100', location: 'lan', offset: String(s.off), session: s.sid,
+        'X-Plex-Session-Identifier': s.sid, 'X-Plex-Client-Identifier': CID, 'X-Plex-Product': 'Boys Room Cast', 'X-Plex-Platform': 'Chrome', 'X-Plex-Device': 'Nest Hub Max', 'X-Plex-Token': s.tok });
+      const url = `${s.base}/video/:/transcode/universal/start.m3u8?${q}`;
+      v.addEventListener('playing', () => { this._vMsg(''); this._vIcon(); this._vUi(); });
+      v.addEventListener('pause', () => { this._vIcon(); this._vUi(true); this._vTimeline('paused'); });
+      v.addEventListener('waiting', () => this._vMsg('spin'));
+      v.addEventListener('ended', () => this._vEnded());
+      if (direct) {   // direct play: the original file straight from Plex, no converting
+        v.addEventListener('loadedmetadata', () => { if (start > 5) v.currentTime = start; }, { once: true });
+        v.addEventListener('error', () => { if (this._vState === s && s.md === md && s.direct) this._vPlay(md, start + (v.currentTime || 0) > start ? v.currentTime : start, true); }, { once: true });   // can't decode it: fall back to converting
+        v.src = `${s.base}${part.key}?X-Plex-Token=${s.tok}`;
+        v.play().catch(() => {});
+      } else try {
+        if (v.canPlayType('application/vnd.apple.mpegurl')) v.src = url;
+        else {
+          const Hls = await loadHls();
+          if (!Hls.isSupported()) throw new Error("This screen can't play the stream");
+          const h = new Hls({ maxBufferLength: 30 }); this._hls = h;
+          h.on(Hls.Events.ERROR, (ev, d) => { if (d && d.fatal) this._vMsg('The video stopped (' + (d.details || 'error') + ')'); });
+          h.loadSource(url); h.attachMedia(v);
+        }
+        v.play().catch(() => {});
+      } catch (e) { this._vMsg((e && e.message) || 'The video would not start'); }
+      let n = 0;
+      this._vTick = setInterval(() => { this._vProg(); if (++n % 10 === 0 && !v.paused) this._vTimeline('playing'); }, 1000);
+    }
+    _vPos() { const s = this._vState, v = this._vRoot && this._vRoot.querySelector('video'); return s && v ? s.off + (v.currentTime || 0) : 0; }
+    _vProg() {
+      const s = this._vState, r = this._vRoot; if (!s || !r || s.kind !== 'plex') return;
+      const p = this._vPos(), c = r.querySelector('.cur'), f = r.querySelector('.pf');
+      if (c) c.textContent = this._hms(p); if (f && s.dur) f.style.width = Math.min(100, (p / s.dur) * 100) + '%';
+    }
+    _vTimeline(state) {
+      const s = this._vState; if (!s || s.kind !== 'plex' || !s.md) return;
+      const q = new URLSearchParams({ ratingKey: s.md.ratingKey, key: '/library/metadata/' + s.md.ratingKey, state, time: String(Math.round(this._vPos() * 1000)), duration: String(s.md.duration || 0),
+        'X-Plex-Token': s.tok, 'X-Plex-Client-Identifier': CID, 'X-Plex-Product': 'Boys Room Cast', 'X-Plex-Session-Identifier': s.sid || '' });
+      fetch(`${s.base}/:/timeline?${q}`).catch(() => {});
+    }
+    async _vEnded() {
+      const s = this._vState; if (!s || s.kind !== 'plex') return;
+      const md = s.md;
+      fetch(`${s.base}/:/scrobble?identifier=com.plexapp.plugins.library&key=${md.ratingKey}&X-Plex-Token=${s.tok}`).catch(() => {});
+      if (md.type === 'episode') {   // keep going: next episode (or another random one when shuffling)
+        try {
+          if (!s.leaves) s.leaves = (await s.get('/library/metadata/' + md.grandparentRatingKey + '/allLeaves')).Metadata || [];
+          const L = s.leaves, i = L.findIndex((ep) => String(ep.ratingKey) === String(md.ratingKey));
+          const nx = s.shuffle ? L[Math.floor(Math.random() * L.length)] : L[i + 1];
+          if (nx) { s.md = null; return this._vPlay(nx, 0); }
+        } catch (x) {}
+      }
+      s.md = null; this._vClose();
+    }
+    _vSeek(t) {
+      const s = this._vState, v = this._vRoot && this._vRoot.querySelector('video'); if (!s || !v) return;
+      t = Math.max(0, Math.min(t, (s.dur || 1e9) - 2)); const rel = t - s.off;
+      if (rel >= 0 && v.duration && rel < v.duration - 1) v.currentTime = rel; else this._vPlay(s.md, t);   // before the stream's start: restart from there
+    }
+    _vMsg(t) {
+      const m = this._vRoot && this._vRoot.querySelector('.msg'); if (!m) return;
+      if (!t) { m.className = 'msg'; m.innerHTML = ''; return; }
+      if (t === 'spin') { m.className = 'msg on'; m.innerHTML = '<div class="spin"></div>'; return; }
+      m.className = 'msg on err'; m.innerHTML = `<div>🙈 ${esc(t)}</div><div class="row"><button data-v="app">Play in the Plex app</button><button data-v="close">Close</button></div>`;
+    }
+    _vIcon() { const r = this._vRoot, v = r && r.querySelector('video'), b = r && r.querySelector('.pp ha-icon'); if (b && v) b.setAttribute('icon', v.paused ? 'mdi:play' : 'mdi:pause'); }
+    _vUi(stay) {
+      const r = this._vRoot, u = r && r.querySelector('.ui'), v = r && r.querySelector('video'); if (!u) return;
+      u.classList.add('show'); clearTimeout(this._vUiT);
+      if (!stay && v && !v.paused) this._vUiT = setTimeout(() => u.classList.remove('show'), 4000);
+    }
+    _vClick(e) {
+      const s = this._vState, b = e.target.closest('[data-v]'), v = this._vRoot && this._vRoot.querySelector('video');
+      if (!b) { const u = this._vRoot && this._vRoot.querySelector('.ui'); if (u && u.classList.contains('show') && v && !v.paused) { u.classList.remove('show'); clearTimeout(this._vUiT); } else this._vUi(); return; }
+      const a = b.dataset.v;
+      if (a === 'close') { this._vClose(); return; }
+      if (a === 'app') {
+        if (!s) return this._vClose();
+        if (s.kind === 'yt') { this._vClose(); this._ytCast(); return; }
+        const md = s.md; this._vClose();
+        if (md) this._play({ media_content_id: 'plex://' + this._c.server + '/' + md.ratingKey, media_content_type: md.type === 'episode' ? 'episode' : 'movie' });
+        return;
+      }
+      if (!v) return;
+      if (a === 'pp') { if (v.paused) v.play().catch(() => {}); else v.pause(); }
+      else if (a === 'back') this._vSeek(this._vPos() - 10);
+      else if (a === 'fwd') this._vSeek(this._vPos() + 30);
+      else if (a === 'seek' && s) { const rc = b.getBoundingClientRect(); this._vSeek(Math.min(1, Math.max(0, (e.clientX - rc.left) / rc.width)) * s.dur); }
+      this._vUi();
+    }
+    _vYT() {   // Danny Go! right in the dashboard, properly shuffled
+      const y = this._c.youtube, ids = String(y.videos || '').split(',').filter(Boolean);
+      for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+      const first = ids[0] || y.media_id, rest = ids.slice(1, 60).join(',');
+      const src = `https://www.youtube.com/embed/${first}?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&fs=0${rest ? '&playlist=' + rest : '&list=' + y.playlist_id}`;
+      this._vTeardown(); this._vState = { kind: 'yt' };
+      this._vMount(`<div class="vp"><iframe src="${src}" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+        <div class="ytbar"><button class="x" data-v="close"><ha-icon icon="mdi:close"></ha-icon></button><button class="app" data-v="app">YouTube app</button></div></div>`);
+    }
+    _ytCast() {
+      const y = this._c.youtube, v = String(y.videos || '').split(',').filter(Boolean), pick = v.length ? v[Math.floor(Math.random() * v.length)] : y.media_id;
+      this._h.callService('media_player', 'play_media', { entity_id: this._c.entity, media_content_type: 'cast', media_content_id: JSON.stringify({ app_name: y.app_name, media_id: pick, playlist_id: y.playlist_id }) });
+      this._closePanel();
+    }
+    // ---------- points jars (each kid's own item: footballs, skulls, …) ----------
+    _kids() { return this._c.kids || []; }
+    _num(id, d) { const s = this._st(id), n = s ? parseFloat(s.state) : NaN; return isNaN(n) ? d : n; }
+    _goal() { return Math.max(1, Math.round(this._num(this._c.goal_entity, 10))); }
+    _itemHtml(k) { return k.item === 'skull' ? SKULL : '<span>🏈</span>'; }
+    _checkPoints() {
+      const now = this._kids().map((k) => Math.round(this._num(k.entity, 0)));
+      const was = this._pts; this._pts = now;
+      if (!was) return;   // first load: just remember, no party
+      now.forEach((n, i) => { if (n > was[i] && !this._locked()) this._celebrate(i, n, was[i]); });
+    }
+    _jarHtml(k, n, goal, drop) {
+      const W = 300, H = 340, S = Math.max(34, Math.min(86, Math.floor(Math.sqrt((W * H) / goal) * 0.78))), cols = Math.max(1, Math.floor(W / S)), cw = W / cols;
+      let items = '';
+      for (let i = 0; i < Math.min(n, 60); i++) {
+        const row = Math.floor(i / cols), col = i % cols;
+        const x = Math.max(0, Math.min(W - S, col * cw + (cw - S) / 2 + (row % 2 ? S * 0.22 : -S * 0.12))), y = row * S * 0.8;
+        const r = ((i * 47 + k.name.length * 13) % 50) - 25;
+        items += `<div class="itm ${drop && i === n - 1 ? 'drop' : ''}" style="left:${x.toFixed(0)}px;bottom:${y.toFixed(0)}px;width:${S}px;height:${S}px;--r:${r}deg;font-size:${(S * 0.84).toFixed(0)}px">${this._itemHtml(k)}</div>`;
+      }
+      return `<div class="jar c-${k.color}"><div class="lid"></div><div class="glass"><div class="fill">${items}</div><div class="shine"></div></div></div>`;
+    }
+    _pointsTile() {
+      const g = this._goal();
+      return `<button class="tile pts" data-act="points">` + this._kids().map((k) => { const n = Math.round(this._num(k.entity, 0));
+        return `<div class="pk"><span class="pi">${this._itemHtml(k)}</span><div class="pb"><div class="pn">${esc(k.name)} <b>${n}</b>/${g}${n >= g ? ' 🎁' : ''}</div><div class="pbar"><i style="width:${Math.min(100, (n / g) * 100).toFixed(0)}%"></i></div></div></div>`; }).join('') + '</button>';
+    }
+    _pointsHtml() {
+      const g = this._goal();
+      const cols = this._kids().map((k) => { const n = Math.round(this._num(k.entity, 0));
+        return `<div class="pcol"><div class="pname">${esc(k.name)}</div>${this._jarHtml(k, n, g)}<div class="pcount"><b>${n}</b> / ${g}</div><div class="pmsg">${n >= g ? '🎁 Reward time!' : `${g - n} more to go!`}</div></div>`; }).join('');
+      return `<div class="panel ppanel ${this._enter ? 'enter' : ''}"><div class="hdr"><span class="h1">Points Jars 🏆</span><button class="x" data-act="close"><ha-icon icon="mdi:close"></ha-icon></button></div><div class="pjars">${cols}</div></div>`;
+    }
+    _celebrate(i, n, was) {
+      const k = this._kids()[i]; if (!k) return;
+      const goal = this._goal(), done = n >= goal && was < goal, P = this._pal();
+      clearTimeout(this._partyT);
+      if (!this._partyHost) {   // on <body> so card redraws never restart the animation
+        const h = document.createElement('div'); h.style.cssText = 'position:fixed;inset:0;z-index:9998;';
+        this._partyRoot = h.attachShadow({ mode: 'open' }); document.body.appendChild(h); this._partyHost = h;
+        this._partyRoot.addEventListener('click', () => this._partyClose());
+      }
+      const cols = ['#e8b84f', '#d26b5f', '#6fa8dc', '#7fb77e', '#b48ad6', '#ffffff'];
+      const conf = Array.from({ length: done ? 110 : 50 }, (_, j) => `<i style="left:${(Math.random() * 100).toFixed(1)}%;background:${cols[j % cols.length]};animation-delay:${(Math.random() * (done ? 3 : 0.9)).toFixed(2)}s;animation-duration:${(2.2 + Math.random() * 1.8).toFixed(2)}s;--x:${(Math.random() * 200 - 100).toFixed(0)}px;--rot:${(Math.random() * 720).toFixed(0)}deg;width:${(8 + Math.random() * 10).toFixed(0)}px;height:${(10 + Math.random() * 12).toFixed(0)}px"></i>`).join('');
+      this._partyRoot.innerHTML = `<style>${PCSS(P)}</style><div class="party ${done ? 'goal' : ''}"><div class="conf">${conf}</div>
+        <div class="pt">${done ? `🎉 ${esc(k.name)} earned a reward! 🎁` : `Great job, ${esc(k.name)}!`}</div>
+        <div class="pj">${this._jarHtml(k, n, goal, true)}</div>
+        <div class="ps">${n} / ${goal} <span style="display:inline-flex;width:46px;height:46px;align-items:center;justify-content:center;font-size:40px">${this._itemHtml(k)}</span></div></div>`;
+      this._chime(done);
+      this._partyT = setTimeout(() => this._partyClose(), done ? 10000 : 6500);
+    }
+    _partyClose() {
+      clearTimeout(this._partyT); const h = this._partyHost, p = this._partyRoot && this._partyRoot.querySelector('.party');
+      this._partyHost = this._partyRoot = null; if (!h) return;
+      if (p) p.classList.add('out'); setTimeout(() => h.remove(), 500);
+    }
+    _chime(big) {
+      try {
+        const A = this._ac || (this._ac = new (window.AudioContext || window.webkitAudioContext)()); if (A.state === 'suspended') A.resume();
+        const tune = big ? [[523, 0], [659, .14], [784, .28], [1047, .42], [784, .62], [1047, .76], [1319, .9]] : [[659, 0], [784, .12], [1047, .24], [1319, 1.15], [1568, 1.27]];   // fanfare / "ding" + plink as it lands
+        tune.forEach(([f, d]) => { const o = A.createOscillator(), g = A.createGain(), t = A.currentTime + d; o.type = 'triangle'; o.frequency.value = f;
+          g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.35, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5); o.connect(g); g.connect(A.destination); o.start(t); o.stop(t + 0.55); });
+      } catch (x) {}
+    }
+    // ---------- animal sounds board ----------
+    _soundsHtml() {
+      const tiles = SOUNDS.map((s, i) => `<button class="snd c-${s[4]}" data-act="snd" data-i="${i}"><span class="se">${s[1]}</span><span class="sn">${esc(s[0])}</span><span class="sw">${esc(s[2])}</span></button>`).join('');
+      return `<div class="panel spanel ${this._enter ? 'enter' : ''}"><div class="hdr"><span class="h1">Animal Sounds 🔊</span><button class="x" data-act="close"><ha-icon icon="mdi:close"></ha-icon></button></div>
+        <div class="scroll"><div class="sgrid">${tiles}</div></div></div>`;
+    }
+    _playSound(i) {
+      const s = SOUNDS[i]; if (!s) return;
+      try {
+        if (this._aud) this._aud.pause();
+        const au = new Audio('https://upload.wikimedia.org/wikipedia/commons/' + s[3]); au.volume = 1; au.play().catch(() => {});
+        this._aud = au; clearTimeout(this._audT); this._audT = setTimeout(() => { try { au.pause(); } catch (x) {} }, 6000);   // long clips stop after 6 s
+      } catch (x) {}
+      const b = this.shadowRoot.querySelector(`.snd[data-i="${i}"]`);
+      if (b) { b.classList.remove('boing'); void b.offsetWidth; b.classList.add('boing'); }
+      this._touch();
+    }
+    // ---------- Google timers on this hub (same drop-down as the kitchen) ----------
+    _timers() {
+      const s = this._st(this._c.timer_entity), ts = (s && s.attributes && s.attributes.timers) || [];
+      return ts.filter((t) => ['set', 'paused'].includes(t.status)).sort((a, b) => this._tEnd(a) - this._tEnd(b));
+    }
+    _secs(v) { const p = String(v || '0').split(':').map(Number); while (p.length < 3) p.unshift(0); return (p[0] || 0) * 3600 + (p[1] || 0) * 60 + (p[2] || 0); }
+    _tEnd(t) { let f = Number(t.fire_time) || 0; if (f > 1e12) f /= 1000; if (!f && t.local_time_iso) f = Date.parse(t.local_time_iso) / 1000; return f; }
+    _tRem(t) { if (t.status === 'paused') return this._secs(t.remaining || t.duration); return Math.max(0, Math.round(this._tEnd(t) - Date.now() / 1000)); }
+    _fmt(s) { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; }
+    _timerHtml() {
+      const ts = this._timers().slice(0, 2); if (!ts.length) return '';
+      return `<div class="tdrop ${ts.length > 1 ? 'two' : ''}">` + ts.map((t, i) => {
+        const tot = Math.max(1, this._secs(t.duration)), rem = this._tRem(t), el = Math.max(0, tot - rem), p = t.status === 'paused', mins = Math.round(tot / 60);
+        const len = tot >= 3600 ? Math.floor(tot / 3600) + ' hr' + (mins % 60 ? ' ' + (mins % 60) + ' min' : '') : Math.max(1, mins) + ' min';
+        return `<div class="tbox ${p ? 'paused' : ''}"><div class="tnum" data-i="${i}">${this._fmt(rem)}</div>
+          <div class="tlbl"><ha-icon icon="mdi:timer-outline"></ha-icon>${esc(((t.label || 'Timer') + ' · ' + len).toUpperCase())}</div>
+          <div class="tbar"><div style="animation-duration:${tot}s;animation-delay:-${el}s;animation-play-state:${p ? 'paused' : 'running'}"></div></div></div>`;
+      }).join('') + '</div>';
+    }
+    // ---------- bedtime: moon travels across the sky until the 7am sunrise ----------
+    _sky() {
+      const d = new Date(), h = d.getHours(); if (h >= 7 && h < 19) return '';
+      const st = new Date(d); if (h < 12) st.setDate(st.getDate() - 1);
+      const dow = st.getDay(); st.setHours(20, dow === 5 || dow === 6 ? 30 : 0, 0, 0);
+      const en = new Date(st); en.setDate(en.getDate() + 1); en.setHours(7, 0, 0, 0);
+      const p = Math.max(0, Math.min(1, (d - st) / (en - st))), x = 50 - 50 * Math.cos(Math.PI * p), y = 100 * Math.sin(Math.PI * p), sun = p > 0.93;
+      const left = Math.max(0, Math.round((en - d) / 60000)), hl = Math.floor(left / 60), ml = left % 60;
+      return `<div class="sky" style="--glow:${(p * p * 0.5).toFixed(3)}"><div class="arc"></div><div class="goal">☀️</div>
+        <div class="orb ${sun ? 'sun' : ''}" style="left:${x.toFixed(1)}%;bottom:${y.toFixed(1)}%">${sun ? '☀️' : '🌙'}</div>
+        <div class="wake">${left ? `${hl ? hl + 'h ' : ''}${ml}m until wake up` : 'Good morning!'}</div></div>`;
+    }
+    _countHtml() {
+      const list = allCountdowns(), cols = Math.max(4, Math.ceil(list.length / 3));   // everything on one screen, 3 rows
+      const tiles = list.map((h) => {
+        const when = h.d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+        const sub = h.bday && h.kid ? `turns ${h.age}!` : when;
+        const num = h.days === 0 ? `<div class="cgtoday">TODAY! 🎉</div>` : `<div class="cgnum">${h.days}</div><div class="cgs">${h.days === 1 ? 'sleep' : 'sleeps'}</div>`;
+        return `<div class="cg ${h.c} ${h.bday ? 'bd' : ''} ${h.days === 0 ? 'now' : ''}"><div class="cge">${h.e}</div><div class="cgn">${esc(h.n.replace(/^the /, ''))}</div>`
+          + `<div class="cgw">${num}</div><div class="cgd">${esc(sub)}${h.bday && h.kid ? ` · ${esc(when)}` : ''}</div></div>`;
+      }).join('');
+      return `<div class="panel cpanel ${this._enter ? 'enter' : ''}"><div class="hdr"><span class="h1">How many sleeps? ⏳</span><button class="x" data-act="close"><ha-icon icon="mdi:close"></ha-icon></button></div>
+        <div class="scroll"><div class="cgrid" style="grid-template-columns:repeat(${cols}, minmax(0, 1fr))">${tiles}</div></div></div>`;
+    }
+    _openMusic() { this._enter = true; this._panel = 'music'; this._musicErr = null; this._touch(); this._loadAlbums(); this._loadQueue(); this._key = null; this._render(); }
+
+    _openPanel(k) { this._enter = true; this._panel = 'watch'; this._tab = k; this._stack = []; this._touch(); this._load(); }
+    _closePanel() { this._panel = false; this._sel = null; this._stack = []; clearTimeout(this._idleT); this._key = null; this._render(); }
+    _touch() { if (!this._panel) return; clearTimeout(this._idleT); this._idleT = setTimeout(() => this._closePanel(), this._c.idle_close_s * 1000); }
+
+    // ---------- render ----------
+    _home(P) {
+      const a = this._animal(), w = wiki[a[0]] || {}, j = this._joke();
+      const pic = w.img ? `<img src="${esc(w.img)}" onerror="this.remove()">` : `<div class="emo">${a[2]}</div>`;
+      return `<div class="home">
+        <button class="tile mov" data-act="open" data-k="cont"><span class="big">📺</span><span class="lbl">Watch</span></button>
+        <button class="tile mus ${(this._st(this._c.speaker) || {}).state === 'playing' ? 'dancing' : ''}" data-act="openmusic"><span class="big">🎵</span><span class="lbl">Music</span></button>
+        ${this._pointsTile()}
+        <button class="card animal" data-act="sounds"><div class="tag">🐾 Animal of the Day <span class="tap">🔊 tap for sounds</span></div>
+          <div class="pic">${pic}</div>
+          <div class="an">${esc(a[1])} <span>${a[2]}</span></div><div class="af">${esc(a[3])}</div></button>
+        ${(() => { const h = nextHoliday(); return `<button class="card count ${h.c}" data-act="counts"><div class="tag">⏳ Countdown</div><div class="cwrap">
+          ${h.days === 0 ? `<div class="ctoday">It's ${esc(h.n)}! ${h.e}</div>` : `<div class="cnum">${h.days}</div><div class="ctext">${h.days === 1 ? 'sleep' : 'sleeps'} until<br><b>${esc(h.n)}</b></div><div class="cemo">${h.e}</div>`}</div></button>`; })()}
+        <div class="date">${new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</div>
+        <button class="card joke" data-act="joke"><div class="tag">😂 Joke of the Day</div>
+          <div class="jq">${esc(j[0])}</div>
+          ${this._reveal ? `<div class="ja">${esc(j[1])}</div>` : `<div class="peek">Tap for the answer! 👆</div>`}</button>
+      </div>`;
+    }
+    _panelHtml() {
+      const cur = this._cur();
+      const grp = (this._tabs.find((t) => t.k === this._tab) || {}).g;
+      const chips = this._tabs.map((t, i, A) => (i && A[i - 1].g !== t.g ? '<span class="csep"></span>' : '') + `<button class="chip ${t.k === this._tab && !cur ? 'on' : ''} g-${t.g} ${t.k}" data-act="${t.youtube ? 'yt' : 'tab'}" data-k="${t.k}"><span>${t.emoji}</span>${t.n}</button>`).join('');
+      let body;
+      if (this._err) body = `<div class="msg"><span class="bigmsg">🙈</span><div>Uh oh, Plex isn't answering.<br><small>${esc(this._err)}</small></div><button class="btn" data-act="retry">Try again</button></div>`;
+      else if (!this._items) body = `<div class="msg"><div class="spin"></div><div>Loading…</div></div>`;
+      else if (!this._items.length) body = `<div class="msg"><span class="bigmsg">🫙</span><div>Nothing here yet</div></div>`;
+      else {
+        const allWide = this._items.every((x) => this._wide(x));
+        const showThumb = (this._stack.find((s) => /show/i.test(s.type || '')) || this._stack[0] || {}).thumb || '';
+        body = `<div class="grid ${allWide ? 'wide' : ''}">` + this._items.map((x, i) => {
+          const wde = this._wide(x), bd = x.badge || (wde ? showThumb : '');
+          return `<div class="it ${wde ? 'w' : ''} ${this._sel === i ? 'on' : ''}" data-act="item" data-i="${i}">
+            <div class="pos"><span class="ph">${esc((x.title || '?').slice(0, 1))}</span>${x.thumbnail ? `<img loading="lazy" src="${esc(x.thumbnail)}" onerror="this.remove()">` : ''}
+              ${this._playable(x) ? '<div class="pl"><ha-icon icon="mdi:play"></ha-icon></div>' : ''}${bd ? `<img class="badge" src="${esc(bd)}" onerror="this.remove()">` : ''}</div>
+            <div class="tt">${esc(x.title)}</div>${x.sub ? `<div class="sb">${esc(x.sub)}</div>` : ''}</div>`;
+        }).join('') + '</div>';
+      }
+      const sel = this._sel != null && this._items ? this._items[this._sel] : null;
+      const showLevel = cur && cur.type === 'show';
+      const bar = sel ? `<div class="bar"><div class="bt">${esc(sel.title)}</div>
+          <button class="btn ghost" data-act="cancel">Back</button>
+          <button class="btn go" data-act="play">${this._playing ? '<div class="spin s"></div>Starting…' : `▶&nbsp; Play in ${esc(this._c.room)}`}</button></div>`
+        : showLevel ? `<div class="bar"><div class="bt">${esc(cur.title)}</div>
+          <button class="btn go" data-act="shuffle">${this._playing ? '<div class="spin s"></div>Starting…' : '🎲&nbsp; Surprise me!'}</button></div>` : '';
+      const hdr = cur ? `<button class="back" data-act="back"><ha-icon icon="mdi:arrow-left"></ha-icon></button><span class="h1">${esc(cur.title)}</span>`
+        : `<span class="h1">What should we watch? 🎬</span>`;
+      return `<div class="panel ${this._enter ? 'enter' : ''}"><div class="hdr">${hdr}<button class="x" data-act="close"><ha-icon icon="mdi:close"></ha-icon></button></div>
+        ${cur ? '' : `<div class="chips">${chips}</div>`}<div class="scroll">${body}</div>${bar}</div>`;
+    }
+    _render() {
+      if (!this._h || !this._c) return;
+      const P = this._pal(), a = this._animal();
+      const locked = this._locked();
+      if (locked && this._vHost) this._vClose();   // bedtime stops any video
+      if (locked && this._panel) { this._panel = false; this._sel = null; this._stack = []; clearTimeout(this._idleT); }
+      const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+      if (locked && this._shout && this._key) return;   // don't redraw mid-shout
+      const key = JSON.stringify([this._kids().map((k) => this._num(k.entity, 0)), this._goal(), this._timers().map((t) => [t.timer_id, t.status, t.fire_time, t.remaining, t.label]), (this._st(this._c.speaker) || {}).state === 'playing', locked, locked ? nowMin : 0, P.night, this._day, this._reveal, (wiki[a[0]] || {}).img, this._panel, this._tab, this._stack.map((s) => s.id),
+        this._items && this._items.length, this._err, this._sel, this._playing,
+        this._panel === 'weather' ? [this._wx && this._wx.t, this._wx && this._wx.err, (this._st(this._c.weather_entity) || {}).state] : this._panel === 'music' ? (() => { const s = this._st(this._ctlEnt()) || { attributes: {} }; const x = s.attributes;
+          return [s.state, x.media_title, x.media_artist, x.entity_picture, x.volume_level, x.shuffle, x.queue_position, this._albums && this._albums.length, this._musicErr,
+            this._queue && this._queue.length, this._queue && this._queue[0] && this._queue[0].media_content_id, this._qName, this._msel, this._mtracks && this._mtracks.length, this._mErr, this._playing]; })() : 0]);
+      if (key === this._key) return; this._key = key;
+      const css = `
+        :host { display:block; font-family: Lexend, sans-serif; --bg:${P.bg}; --tile:${P.tile}; --text:${P.text}; --muted:${P.muted}; --sh:${P.sh}; --line:${P.line};
+          --gold:${P.gold}; --red:${P.red}; --blue:${P.blue}; --green:${P.green}; --purple:${P.purple}; --ink:${P.ink}; }
+        * { box-sizing:border-box; }
+        button { font:inherit; border:none; cursor:pointer; -webkit-tap-highlight-color:transparent; color:inherit; padding:0; text-align:left; }
+        .terrazzo { position:fixed; inset:0; z-index:0; background-size:cover; background-position:center; pointer-events:none; }
+        .home { z-index:1; position:fixed; left:24px; right:24px; top:206px; bottom:24px; display:grid; grid-template-columns: 0.95fr 1.25fr 1fr; grid-template-rows: 1fr 1fr 1fr; gap:22px 26px; }
+        .tile, .card { border:3px solid var(--sh); border-radius:4px; box-shadow:8px 8px 0 var(--sh); transition: transform .12s, box-shadow .12s; overflow:hidden; position:relative; }
+        .tile:active, .joke:active { transform:translate(6px,6px); box-shadow:2px 2px 0 var(--sh); }
+        .tile { display:flex; flex-direction:row; align-items:center; gap:16px; padding:10px 20px; color:var(--ink); }
+        .tile.mov { background:var(--gold); transform:rotate(-1deg); } .tile.tv { background:var(--blue); transform:rotate(1deg); } .tile.mus { background:var(--green); transform:rotate(-1deg); }
+        .tile.mov:active, .tile.mus:active { transform:rotate(-1deg) translate(6px,6px); } .tile.tv:active { transform:rotate(1deg) translate(6px,6px); }
+        .tile.pts { background:var(--blue); transform:rotate(1deg); flex-direction:column; align-items:stretch; justify-content:center; gap:12px; padding:10px 20px; }
+        .tile.pts:active { transform:rotate(1deg) translate(6px,6px); }
+        .pk { display:flex; align-items:center; gap:12px; }
+        .pi { width:48px; height:48px; font-size:40px; line-height:1; display:flex; align-items:center; justify-content:center; flex:none; } .pi svg { width:48px; height:48px; }
+        .pb { flex:1; min-width:0; } .pn { font-size:20px; font-weight:800; white-space:nowrap; } .pn b { font-size:26px; }
+        .pbar { height:12px; margin-top:4px; background:rgba(255,255,255,.35); border:2px solid var(--sh); border-radius:3px; overflow:hidden; } .pbar i { display:block; height:100%; background:var(--ink); }
+        .csep { flex:none; width:3px; margin:8px 4px; background:var(--line); border-radius:2px; }
+        .pjars { flex:1; display:flex; justify-content:center; align-items:center; gap:140px; padding-bottom:24px; }
+        .pcol { display:flex; flex-direction:column; align-items:center; gap:10px; }
+        .pname { font-size:40px; font-weight:800; } .pcount { font-size:30px; font-weight:700; margin-top:6px; } .pcount b { font-size:46px; } .pmsg { font-size:22px; font-weight:700; opacity:.75; }
+        ${JARCSS}
+        .tile .big { font-size:64px; line-height:1; flex:none; }
+        .tile .lbl { font-size:34px; font-weight:800; line-height:1.05; letter-spacing:-.01em; }
+        .card { background:var(--tile); color:var(--text); display:flex; flex-direction:column; padding:16px 20px; }
+        .tag { font-size:16px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); flex:none; }
+        .animal { grid-column:2; grid-row:1 / span 3; }
+        .animal .pic { flex:1 1 auto; min-height:0; margin:12px 0 12px; border:3px solid var(--sh); border-radius:4px; background:var(--green); position:relative; overflow:hidden; }
+        .animal .pic img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+        .emo { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:150px; }
+        .an { font-size:34px; font-weight:800; line-height:1.1; flex:none; } .an span { font-size:30px; }
+        .af { font-size:20px; font-weight:500; line-height:1.3; margin-top:6px; flex:none; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+        .joke { grid-column:3; grid-row:1 / span 2; background:var(--red); color:var(--ink); }
+        .count { grid-column:3; grid-row:3; padding:12px 18px; }
+        .cwrap { flex:1; display:flex; align-items:center; justify-content:center; gap:14px; min-height:0; padding-bottom:6px; }
+        .cemo { font-size:60px; line-height:1; flex:none; align-self:center; }
+        .cnum { font-size:76px; font-weight:800; line-height:.9; letter-spacing:-.04em; color:var(--cc); text-shadow:3px 3px 0 var(--sh); }
+        .ctext { font-size:20px; font-weight:700; line-height:1.2; } .ctext b { font-size:24px; font-weight:800; }
+        .ctoday { font-size:30px; font-weight:800; line-height:1.15; color:var(--cc); }
+        .count.red { --cc:var(--red); } .count.gold { --cc:var(--gold); } .count.green { --cc:var(--green); } .count.blue { --cc:var(--blue); } .count.purple { --cc:var(--purple); }
+        .date { position:fixed; left:26px; top:142px; font-size:30px; font-weight:700; color:var(--text); letter-spacing:-.01em; pointer-events:none; }
+        .joke .tag { color:rgba(0,0,0,.6); }
+        .jq { font-size:30px; font-weight:800; line-height:1.2; margin-top:14px; }
+        .ja { margin-top:auto; background:var(--bg); color:var(--text); border:3px solid var(--sh); border-radius:4px; padding:12px 16px; font-size:28px; font-weight:800; line-height:1.15;
+          box-shadow:6px 6px 0 var(--sh); animation: pop .35s cubic-bezier(.2,1.6,.4,1); }
+        .peek { margin-top:auto; font-size:22px; font-weight:700; opacity:.75; animation: bob 1.6s ease-in-out infinite; }
+        @keyframes pop { from { transform:scale(.6) rotate(-4deg); opacity:0; } }
+        @keyframes bob { 50% { transform:translateY(-6px); } }
+
+        .panel { position:fixed; inset:0; z-index:20; background:var(--bg); color:var(--text); display:flex; flex-direction:column; padding:22px 34px 0; }
+        .panel.enter { animation: sl .3s ease-out; }
+        @keyframes sl { from { transform:translateX(100%); } to { transform:none; } }
+        .hdr { display:flex; align-items:center; gap:16px; min-height:60px; }
+        .h1 { font-size:34px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .x, .back { width:64px; height:64px; border-radius:4px; background:var(--tile); border:3px solid var(--sh); box-shadow:4px 4px 0 var(--sh);
+          display:flex; align-items:center; justify-content:center; --mdc-icon-size:34px; flex:none; }
+        .x:active, .back:active { transform:translate(3px,3px); box-shadow:1px 1px 0 var(--sh); }
+        .x { margin-left:auto; }
+        .chips { display:flex; gap:16px; margin:16px 0 6px; padding:6px 12px 14px 6px; flex:none; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+        .chip { display:flex; align-items:center; gap:10px; padding:0 22px; height:64px; border-radius:4px; background:var(--tile); font-size:22px; font-weight:800; white-space:nowrap;
+          border:3px solid transparent; transition: transform .15s, box-shadow .15s; }
+        .chip span { font-size:28px; }
+        .chip.on { color:var(--ink); border-color:var(--sh); transform:translate(-4px,-4px); box-shadow:6px 6px 0 var(--sh); }
+        .chip.on.g-tv { background:var(--blue); } .chip.on.g-mov { background:var(--gold); } .chip.on.cont { background:var(--green); }
+        .scroll { flex:1 1 auto; min-height:0; overflow-y:auto; padding:14px 14px 130px 12px; -webkit-overflow-scrolling:touch; }
+        .grid { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:26px 22px; }
+        .grid.wide { grid-template-columns:repeat(3, minmax(0, 1fr)); }
+        .badge { position:absolute; left:8px; top:8px; z-index:2; width:64px; aspect-ratio:2/3; object-fit:cover; border:3px solid var(--sh); border-radius:3px; box-shadow:3px 3px 0 var(--sh); background:var(--tile); }
+        .sb { font-size:15px; font-weight:600; color:var(--muted); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .it { cursor:pointer; min-width:0; }
+        .it.w { grid-column: span 2; } .grid.wide .it.w { grid-column:auto; }
+        .pos { position:relative; aspect-ratio:2/3; border-radius:4px; overflow:hidden; background:var(--tile); border:3px solid var(--sh); box-shadow:5px 5px 0 var(--sh); transition: transform .15s, box-shadow .15s; }
+        .it.w .pos { aspect-ratio:16/9; }
+        .pos img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:1; }
+        .ph { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:56px; font-weight:800; color:var(--muted); }
+        .pl { position:absolute; right:8px; bottom:8px; z-index:2; width:48px; height:48px; border-radius:50%; background:var(--gold); color:#1e1e1e; border:3px solid var(--sh);
+          display:flex; align-items:center; justify-content:center; --mdc-icon-size:30px; opacity:0; transition:opacity .15s; }
+        .it.on .pos { transform:translate(-5px,-5px) rotate(-1.5deg); box-shadow:11px 11px 0 var(--sh); outline:4px solid var(--gold); }
+        .it.on .pl { opacity:1; }
+        .tt { font-size:18px; font-weight:700; margin-top:10px; line-height:1.2; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+        .msg { height:100%; min-height:300px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; text-align:center; font-size:24px; font-weight:700; color:var(--muted); }
+        .msg small { font-size:14px; font-weight:400; } .bigmsg { font-size:80px; }
+        .btn { height:68px; padding:0 28px; border-radius:4px; background:var(--tile); font-size:24px; font-weight:800; display:flex; align-items:center; gap:10px; white-space:nowrap; }
+        .btn.go { background:var(--gold); color:#1e1e1e; border:3px solid var(--sh); box-shadow:6px 6px 0 var(--sh); }
+        .btn.go:active { transform:translate(4px,4px); box-shadow:2px 2px 0 var(--sh); }
+        .btn.here { background:var(--purple); color:#1e1e1e; border:3px solid var(--sh); box-shadow:6px 6px 0 var(--sh); }
+        .btn.here:active { transform:translate(4px,4px); box-shadow:2px 2px 0 var(--sh); }
+        .btn.ghost { background:transparent; }
+        .bar { position:absolute; left:0; right:0; bottom:0; z-index:5; display:flex; align-items:center; gap:14px; padding:16px 34px 20px; background:var(--bg); border-top:1px solid var(--line);
+          box-shadow:0 -10px 30px rgba(0,0,0,.25); animation: up .2s ease-out; }
+        @keyframes up { from { transform:translateY(100%); } to { transform:none; } }
+        .bt { flex:1; min-width:0; font-size:26px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .spin { width:48px; height:48px; border-radius:50%; border:6px solid var(--line); border-top-color:var(--gold); animation: rot .8s linear infinite; }
+        .spin.s { width:26px; height:26px; border-width:3px; border-color:rgba(0,0,0,.2); border-top-color:#1e1e1e; }
+        @keyframes rot { to { transform:rotate(360deg); } }
+        .hint { font-size:18px; color:var(--muted); font-weight:600; }
+        .merr { margin:8px 0 0; color:var(--red); font-weight:700; font-size:18px; }
+        .music .scroll { padding-bottom:190px; }
+        .mgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:26px 24px; margin-top:12px; }
+        .mt { min-width:0; text-align:center; background:none; }
+        .count { cursor:pointer; text-align:left; }
+        .count:active { transform:translate(6px,6px); box-shadow:2px 2px 0 var(--sh); }
+        .cgrid { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:22px 20px; padding-top:8px; }
+        .cg { background:var(--tile); border:3px solid var(--sh); border-radius:4px; box-shadow:6px 6px 0 var(--sh); padding:14px 16px 14px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:2px; --cc:var(--gold); }
+        .cg.red { --cc:var(--red); } .cg.blue { --cc:var(--blue); } .cg.green { --cc:var(--green); } .cg.purple { --cc:var(--purple); }
+        .cg.bd { background:var(--cc); color:#1e1e1e; }
+        .cg.now { outline:5px solid var(--gold); outline-offset:3px; animation: bob 1.6s ease-in-out infinite; }
+        .cge { font-size:50px; line-height:1.1; }
+        .cgn { font-size:19px; font-weight:800; line-height:1.15; min-height:44px; display:flex; align-items:center; }
+        .cgw { display:flex; align-items:baseline; gap:6px; }
+        .cgnum { font-size:60px; font-weight:800; line-height:1; letter-spacing:-.03em; color:var(--cc); text-shadow:3px 3px 0 var(--sh); }
+        .cg.bd .cgnum { color:#fff; }
+        .cgs { font-size:17px; font-weight:700; }
+        .cgtoday { font-size:30px; font-weight:800; }
+        .cgd { font-size:15px; font-weight:600; opacity:.7; margin-top:2px; }
+        .cpanel .scroll { overflow:hidden; padding:12px 14px 26px 6px; }
+        .cpanel .cgrid { height:100%; grid-template-rows:repeat(3, minmax(0, 1fr)); gap:18px 16px; padding-top:0; }
+        .cpanel .cg { justify-content:center; padding:8px 8px; min-height:0; }
+        .cpanel .cge { font-size:38px; }
+        .cpanel .cgn { font-size:16px; min-height:0; margin:2px 0; }
+        .cpanel .cgnum { font-size:46px; }
+        .cpanel .cgs { font-size:15px; }
+        .cpanel .cgd { font-size:13px; }
+        .cpanel .cgtoday { font-size:24px; }
+        .mt.sel .mart { outline:5px solid var(--green); outline-offset:3px; }
+        .qhead { display:flex; flex-direction:column; gap:10px; padding:0 2px 12px; }
+        .qhead .qh { padding:0; }
+        .qbtns { display:flex; gap:12px; }
+        .qb { flex:1; height:52px; border-radius:4px; background:var(--tile); border:3px solid var(--sh); box-shadow:4px 4px 0 var(--sh); display:flex; align-items:center; justify-content:center; gap:8px;
+          font-size:19px; font-weight:800; --mdc-icon-size:26px; }
+        .qb.go { background:var(--green); color:#1e1e1e; }
+        .qb:active { transform:translate(3px,3px); box-shadow:1px 1px 0 var(--sh); }
+        .qmsg { padding:30px; display:flex; justify-content:center; color:var(--muted); font-weight:700; }
+        
+        .weather .hdr { min-height:76px; }
+        .weather .scroll { overflow:hidden; display:flex; flex-direction:column; padding:4px 14px 22px 12px; }
+        .weather .wsec { margin:6px 0 8px; flex:none; }
+        .weather .whs { flex:none; margin-bottom:12px; }
+        .weather .wh { padding:6px 2px; }
+        .weather .whd { font-size:21px; }
+        .weather .wds { flex:1; min-height:0; gap:7px; }
+        .weather .wd { flex:1; min-height:0; padding:0 18px; }
+        .weather .wdn, .weather .wdh { font-size:21px; } .weather .wdl { font-size:19px; }
+        .wnow { display:flex; align-items:center; gap:18px; }
+        .wt { font-size:66px; font-weight:800; letter-spacing:-.03em; line-height:1; }
+        .wc { display:flex; flex-direction:column; font-size:30px; font-weight:800; line-height:1.15; }
+        .wc small { font-size:18px; font-weight:600; color:var(--muted); margin-top:6px; }
+        .wsec { font-size:16px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); margin:10px 0 12px; }
+        .whs { display:grid; grid-template-columns:repeat(12, minmax(0, 1fr)); gap:8px; margin-bottom:22px; }
+        .wh { background:var(--tile); border:3px solid var(--sh); border-radius:4px; box-shadow:4px 4px 0 var(--sh); padding:10px 2px; display:flex; flex-direction:column; align-items:center; gap:2px; }
+        .wht { font-size:15px; font-weight:800; color:var(--muted); } .whd { font-size:24px; font-weight:800; } .whp { font-size:13px; font-weight:700; color:var(--blue); }
+        .wds { display:flex; flex-direction:column; gap:8px; }
+        .wd { display:grid; grid-template-columns: 110px 56px 80px 60px 1fr 60px; align-items:center; gap:14px; background:var(--tile); border:3px solid var(--sh); border-radius:4px; box-shadow:4px 4px 0 var(--sh); padding:4px 18px; }
+        .wdn { font-size:24px; font-weight:800; } .wdp { font-size:16px; font-weight:700; color:var(--blue); }
+        .wdl { font-size:22px; font-weight:700; color:var(--muted); text-align:right; } .wdh { font-size:24px; font-weight:800; }
+        .wdb { position:relative; height:12px; border-radius:6px; background:var(--line); }
+        .wdb span { position:absolute; top:0; bottom:0; border-radius:6px; background:linear-gradient(90deg, var(--blue), var(--gold), var(--red)); }
+        .np { display:grid !important; grid-template-columns: 1fr auto 1fr; }
+        .nleft { display:flex; align-items:center; gap:20px; min-width:0; }
+        .np .vol { justify-self:end; }
+        .tile.mus.dancing .big { display:inline-block; animation: dance 2.6s ease-in-out infinite; transform-origin: 50% 90%; }
+        @keyframes dance { 0%, 100% { transform:rotate(-10deg) translateY(0); } 25% { transform:rotate(0) translateY(-10px) scale(1.08); } 50% { transform:rotate(10deg) translateY(0); } 75% { transform:rotate(0) translateY(-10px) scale(1.08); } }
+        .mbody { flex:1 1 auto; min-height:0; display:flex; gap:24px; }
+        .mbody .scroll { flex:1 1 auto; }
+        .ql { width:380px; flex:none; display:flex; flex-direction:column; min-height:0; margin-top:14px; padding-bottom:168px; }
+        .qh { font-size:16px; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); padding:0 4px 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .qs { flex:1; min-height:0; overflow-y:auto; border:3px solid var(--sh); border-radius:4px; background:var(--tile); box-shadow:6px 6px 0 var(--sh); -webkit-overflow-scrolling:touch; }
+        .qt { display:flex; align-items:center; gap:12px; width:100%; padding:8px 12px; border-bottom:1px solid var(--line); background:none; }
+        .qt:active { background:var(--bg); }
+        .qt.on { background:var(--green); color:var(--ink); }
+        .qa { width:50px; height:50px; flex:none; border:2px solid var(--sh); border-radius:3px; background:var(--bg); overflow:hidden; position:relative; }
+        .qa img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+        .qn { width:26px; flex:none; text-align:center; font-weight:800; color:var(--muted); font-size:16px; }
+        .qt.on .qn { color:var(--ink); font-size:22px; }
+        .qx { min-width:0; display:flex; flex-direction:column; }
+        .qx b { font-size:18px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .qx small { font-size:14px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .qt.on small { color:rgba(0,0,0,.6); }
+        .bed { position:fixed; inset:0; z-index:50; background:#000; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:28px; }
+        .bclock { position:relative; display:flex; align-items:flex-end; }
+        .btime { font-size:330px; font-weight:800; line-height:.85; letter-spacing:-.04em; color:#3a3835; font-variant-numeric:tabular-nums; }
+        .bsec { position:absolute; left:100%; bottom:10px; margin-left:14px; font-size:64px; font-weight:700; line-height:1; color:#2c2a27; font-variant-numeric:tabular-nums; }
+        .shout { display:flex; justify-content:center; font-size:180px; font-weight:900; letter-spacing:-.02em; line-height:1; white-space:nowrap; }
+        .shout span { display:inline-block; opacity:.9; text-shadow:6px 6px 0 #161616; animation: jump .55s cubic-bezier(.3,1.9,.5,1) both, shake .28s ease-in-out 4; }
+        @keyframes jump { from { transform:translateY(90px) scale(.2) rotate(-25deg); opacity:0; } }
+        @keyframes shake { 0%, 100% { transform:none; } 33% { transform:rotate(-7deg) translateY(-8px); } 66% { transform:rotate(6deg) translateY(4px); } }
+        .zz { font-size:56px; opacity:.75; animation: jump .5s cubic-bezier(.3,1.9,.5,1) .5s both; }
+        .block { position:absolute; left:50%; bottom:70px; transform:translateX(-50%); color:#5a5650; --mdc-icon-size:64px; display:flex; opacity:0; }
+        .block.wig { opacity:1; animation: lw .6s ease-in-out; }
+        .block.wig.fade { opacity:0; transition: opacity .6s ease-out; }
+        .sky { position:absolute; top:72px; left:50%; transform:translateX(-50%); width:620px; height:120px; pointer-events:none; }
+        .sky::before { content:''; position:absolute; right:-80px; bottom:-60px; width:260px; height:160px; background:radial-gradient(closest-side, rgba(232,184,79,var(--glow)), transparent); opacity:.5; }
+        .sky .arc { position:absolute; inset:0; border:3px dashed #2a2825; border-bottom:none; border-radius:50% 50% 0 0 / 100% 100% 0 0; }
+        .sky .goal { position:absolute; left:100%; bottom:0; transform:translate(-50%,50%); font-size:40px; opacity:.28; filter:saturate(.6); }
+        .sky .orb { position:absolute; transform:translate(-50%,50%); font-size:60px; line-height:1; filter:brightness(.5) saturate(.7); }
+        .sky .orb.sun { filter:brightness(.75); font-size:70px; }
+        .sky .wake { position:absolute; left:0; right:0; top:calc(100% + 22px); text-align:center; font-size:22px; font-weight:700; color:#33312d; letter-spacing:.04em; }
+        .card.animal { text-align:left; } .animal:active { transform:translate(6px,6px); box-shadow:2px 2px 0 var(--sh); }
+        .animal .tag .tap { font-size:.8em; opacity:.6; margin-left:6px; }
+        .spanel .scroll { overflow:hidden; padding:12px 14px 26px 6px; }
+        .sgrid { height:100%; display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); grid-template-rows:repeat(3, minmax(0,1fr)); gap:18px 16px; }
+        .snd { --cc:var(--gold); background:var(--cc); color:#1e1e1e; border:3px solid var(--sh); border-radius:4px; box-shadow:6px 6px 0 var(--sh); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; text-align:center; min-height:0; transition:transform .1s, box-shadow .1s; }
+        .snd.c-red { --cc:var(--red); } .snd.c-blue { --cc:var(--blue); } .snd.c-green { --cc:var(--green); } .snd.c-purple { --cc:var(--purple); }
+        .snd:active { transform:translate(5px,5px); box-shadow:1px 1px 0 var(--sh); }
+        .snd .se { font-size:62px; line-height:1.05; } .snd .sn { font-size:20px; font-weight:800; } .snd .sw { font-size:15px; font-weight:800; opacity:.6; letter-spacing:.04em; }
+        .snd.boing .se { animation: boing .7s ease-out; }
+        @keyframes boing { 0% { transform:scale(1); } 25% { transform:scale(1.35) rotate(-10deg); } 50% { transform:scale(.9) rotate(8deg); } 75% { transform:scale(1.12) rotate(-4deg); } 100% { transform:scale(1); } }
+        .tdrop { position:fixed; top:0; left:50%; transform:translateX(-50%); z-index:45; display:flex; background:var(--green); color:#1e1e1e; box-shadow:0 12px 16px -10px rgba(0,0,0,.4); animation: tdrop .35s ease-out; }
+        @keyframes tdrop { from { transform:translate(-50%,-100%); } to { transform:translate(-50%,0); } }
+        .tbox { position:relative; padding:8px 30px 16px; display:flex; flex-direction:column; align-items:center; gap:2px; }
+        .tdrop.two .tbox { width:270px; padding:8px 22px 14px; } .tdrop.two .tbox + .tbox { border-left:2px solid rgba(30,30,30,.28); }
+        .tnum { font-size:96px; font-weight:700; line-height:1; letter-spacing:-.02em; font-variant-numeric:tabular-nums; }
+        .tdrop.two .tnum { font-size:66px; }
+        .tlbl { display:flex; align-items:center; gap:7px; font-size:15px; font-weight:800; letter-spacing:.1em; opacity:.75; white-space:nowrap; --mdc-icon-size:18px; }
+        .tbar { position:absolute; left:0; right:0; bottom:0; height:6px; background:rgba(0,0,0,.15); overflow:hidden; }
+        .tbar div { height:100%; width:100%; background:#1e1e1e; transform-origin:left; animation-name:tfill; animation-timing-function:linear; animation-fill-mode:forwards; }
+        @keyframes tfill { from { transform:scaleX(0); } to { transform:scaleX(1); } }
+        .tbox.paused { background:var(--tile); color:var(--text); } .tbox.paused .tnum { animation: tpulse 1.6s ease-in-out infinite; }
+        @keyframes tpulse { 50% { opacity:.45; } }
+        .bed { touch-action:none; overscroll-behavior:none; user-select:none; -webkit-user-select:none; -webkit-tap-highlight-color:transparent; outline:none; }
+        .shoutwrap { display:none; flex-direction:column; align-items:center; gap:18px; transition: opacity .7s ease-out; }
+        .bed.shouting .bclock { display:none; }
+        .bed.shouting .shoutwrap { display:flex; }
+        .bed.fading .shoutwrap { opacity:0; }
+        @keyframes lw { 0%, 100% { transform:translateX(-50%) rotate(0); } 20% { transform:translateX(-50%) rotate(-18deg); } 40% { transform:translateX(-50%) rotate(15deg); } 60% { transform:translateX(-50%) rotate(-10deg); } 80% { transform:translateX(-50%) rotate(6deg); } }
+        .cb.sm { width:56px; height:56px; --mdc-icon-size:28px; }
+        .cb.on { background:var(--green); color:#1e1e1e; }
+        .mart { position:relative; aspect-ratio:1; border:3px solid var(--sh); border-radius:4px; box-shadow:7px 7px 0 var(--sh); overflow:hidden; background:var(--gold);
+          display:flex; align-items:center; justify-content:center; transition: transform .12s, box-shadow .12s; }
+        .mt.red .mart { background:var(--red); } .mt.blue .mart { background:var(--blue); } .mt.green .mart { background:var(--green); } .mt.purple .mart { background:var(--purple); }
+        .mart img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:1; }
+        .memo { font-size:80px; }
+        .mt:active .mart { transform:translate(5px,5px); box-shadow:2px 2px 0 var(--sh); }
+        .mt.busy .mart { outline:5px solid var(--gold); animation: wig .5s ease-in-out infinite; }
+        @keyframes wig { 25% { transform:rotate(-2deg); } 75% { transform:rotate(2deg); } }
+        .mname { font-size:21px; font-weight:800; margin-top:12px; line-height:1.15; }
+        .np { position:absolute; left:0; right:0; bottom:0; z-index:5; display:flex; align-items:center; gap:22px; padding:16px 30px 18px; background:var(--tile);
+          border-top:3px solid var(--sh); }
+        .nart { width:110px; height:110px; flex:none; border:3px solid var(--sh); border-radius:4px; background:var(--bg) center/cover; position:relative; overflow:hidden;
+          display:flex; align-items:center; justify-content:center; font-size:50px; }
+        .nart img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+        .ntext { flex:1; min-width:0; }
+        .nk { font-size:15px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
+        .nt { font-size:28px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:4px; }
+        .na { font-size:19px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .ctl, .vol { display:flex; align-items:center; gap:12px; flex:none; }
+        .cb { width:72px; height:72px; border-radius:4px; background:var(--bg); border:3px solid var(--sh); box-shadow:4px 4px 0 var(--sh);
+          display:flex; align-items:center; justify-content:center; --mdc-icon-size:40px; }
+        .cb.big { width:88px; height:88px; background:var(--gold); color:#1e1e1e; --mdc-icon-size:52px; }
+        .cb:active { transform:translate(3px,3px); box-shadow:1px 1px 0 var(--sh); }
+        .cb[disabled] { opacity:.35; box-shadow:none; }
+        .meter { display:flex; align-items:flex-end; gap:5px; height:60px; }
+        .meter span { width:12px; border-radius:2px; background:var(--line); }
+        .meter span.f { background:var(--purple); }
+      `;
+      const old = this.shadowRoot.querySelector('.scroll'), qOld = this.shadowRoot.querySelector('.qs'), qKeep = qOld ? qOld.scrollTop : null;
+      const listKey = JSON.stringify([this._tab, this._stack.map((s) => s.id)]);
+      const keep = old && this._lastList === listKey ? old.scrollTop : 0;
+      this.shadowRoot.innerHTML = `<style>${css}</style><div class="terrazzo" style="background-image:url('${terrazzo(P.night)}')"></div>${this._home(P)}${this._panel === 'watch' ? this._panelHtml() : this._panel === 'music' ? this._musicHtml() : this._panel === 'weather' ? this._weatherHtml() : this._panel === 'count' ? this._countHtml() : this._panel === 'sounds' ? this._soundsHtml() : this._panel === 'points' ? this._pointsHtml() : ''}${this._timerHtml()}${locked ? this._bedHtml2() : ''}`;
+      this._lastList = listKey;
+      if (this._panel) this._enter = false;   // slide in once, not on every update
+      const sc = this.shadowRoot.querySelector('.scroll'); if (sc && keep) sc.scrollTop = keep;
+      const qs = this.shadowRoot.querySelector('.qs');
+      if (qs && qKeep != null) qs.scrollTop = qKeep;
+      else if (qs) { const cur = qs.querySelector('.on'); if (cur) qs.scrollTop = Math.max(0, cur.offsetTop - 80); }
+    }
+    _click(e) {
+      const el = e.target.closest('[data-act]'); if (!el) return;
+      const a = el.dataset.act;
+      if (a === 'wig') { this._bedTap(); return; }
+      if (a === '__unused_wig') {
+        const now = Date.now(); this._taps = (this._taps || []).filter((t) => now - t < 2500).concat(now);
+        if (this._taps.length >= 3 && !this._shout) { this._shout = now; this._taps = []; clearTimeout(this._shoutT); this._shoutT = setTimeout(() => { this._shout = 0; this._render(); }, 2800); }
+        this._wig = now; this._render(); clearTimeout(this._wigT); this._wigT = setTimeout(() => { this._wig = 0; this._render(); }, 700); return; }
+      this._touch();
+      if (a === 'open') this._openPanel(el.dataset.k);
+      else if (a === 'openmusic') this._openMusic();
+      else if (a === 'points') { this._enter = true; this._panel = 'points'; this._touch(); this._key = null; this._render(); }
+      else if (a === 'sounds') { this._enter = true; this._panel = 'sounds'; this._touch(); this._key = null; this._render(); }
+      else if (a === 'snd') { this._playSound(Number(el.dataset.i)); return; }
+      else if (a === 'counts') { this._enter = true; this._panel = 'count'; this._touch(); this._key = null; this._render(); }
+      else if (a === 'music') this._selectMusic(Number(el.dataset.i));
+      else if (a === 'mtr') { const i = Number(el.dataset.i), t = this._mtracks || []; if (t[i]) this._maPlay(t.slice(i, i + 100).map((x) => x.media_content_id), false, (this._musicList()[this._msel] || {}).name); }
+      else if (a === 'mplay' || a === 'mshuf') { const m = this._musicList()[this._msel]; if (m && m.ma) this._maPlay(m.ma, a === 'mshuf', m.name); }
+      else if (a === 'yt') { this._ytCast(); }
+      else if (a === 'playhere') { const x = this._items && this._items[this._sel]; if (x) this._vPlex(x, false); }
+      else if (a === 'shufhere') { const cur = this._cur(); if (cur) this._vPlex({ media_content_id: cur.id }, true); }
+      else if (a === 'ytcast') { const y = this._c.youtube; const v = String(y.videos || '').split(',').filter(Boolean); const pick = v.length ? v[Math.floor(Math.random() * v.length)] : y.media_id; this._h.callService('media_player', 'play_media', { entity_id: this._c.entity, media_content_type: 'cast', media_content_id: JSON.stringify({ app_name: y.app_name, media_id: pick, playlist_id: y.playlist_id }) }); this._closePanel(); }
+      else if (a === 'pp') this._h.callService('media_player', 'media_play_pause', { entity_id: this._ctlEnt() });
+      else if (a === 'next') this._h.callService('media_player', 'media_next_track', { entity_id: this._ctlEnt() });
+      else if (a === 'prev') this._h.callService('media_player', 'media_previous_track', { entity_id: this._ctlEnt() });
+      else if (a === 'vup') this._volStep(0.03);
+      else if (a === 'vdn') this._volStep(-0.03);
+      else if (a === 'shuf') { const ce = this._ctlEnt(), s = this._st(ce); this._h.callService('media_player', 'shuffle_set', { entity_id: ce, shuffle: !(s && s.attributes.shuffle) }); }
+      else if (a === 'qt') this._h.callService('sonos', 'play_queue', { entity_id: this._c.speaker, queue_position: Number(el.dataset.i) });
+      else if (a === 'joke') { this._reveal = !this._reveal; this._key = null; this._render(); }
+      else if (a === 'close') this._closePanel();
+      else if (a === 'tab') { this._stack = []; this._tab = el.dataset.k; this._load(); }
+      else if (a === 'back') { this._stack.pop(); this._load(); }
+      else if (a === 'retry') this._load(true);
+      else if (a === 'cancel') { this._sel = null; this._key = null; this._render(); }
+      else if (a === 'play') { const x = this._items && this._items[this._sel]; if (x) this._play(x); }
+      else if (a === 'shuffle') { const cur = this._cur(); if (cur) this._play({ media_content_id: cur.id, media_content_type: cur.type }, true); }
+      else if (a === 'item') {
+        const i = Number(el.dataset.i); const x = this._items && this._items[i]; if (!x) return;
+        if (this._playable(x)) { this._sel = this._sel === i ? null : i; this._key = null; this._render(); }
+        else if (x.can_expand) { this._stack.push({ id: x.media_content_id, type: x.media_content_type, title: x.title, thumb: x.thumbnail }); this._load(); }
+      }
+    }
+  }
+  customElements.define('boys-room-cast', BoysRoomCast);
+  window.customCards = window.customCards || [];
+  window.customCards.push({ type: 'boys-room-cast', name: 'Boys Room Cast', description: 'Kids home screen: Plex kids movies/TV on the Boys Room Hub, animal and joke of the day' });
+})();
+}
