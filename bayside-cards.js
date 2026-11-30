@@ -2117,7 +2117,22 @@ window.customCards.push({ type: 'tv-remote-panel', name: 'TV Remote Panel', desc
       .dl { overflow:visible !important; padding:0 !important; }
       .dr { display:contents !important; } .dhdr { order:-1; }
       .ing li { font-size:15px !important; } .steps li { font-size:16px !important; padding:12px 12px 12px 54px !important; }
-      .back, .go2 { height:46px !important; font-size:15px !important; }`,
+      .back, .go2 { height:46px !important; font-size:15px !important; }
+      .wrap { gap:0 !important; padding-top:4px !important; }
+      .right { display:contents !important; }
+      .hdr { order:-1; flex-wrap:nowrap !important; align-items:center !important; margin-bottom:14px; }
+      .h1 { font-size:28px !important; line-height:1.2; letter-spacing:-.01em; } .hint { display:none !important; }
+      .x { width:46px !important; height:46px !important; --mdc-icon-size:26px !important; flex:0 0 auto; }
+      .left { order:0; } .chips { order:2; margin:12px -2px 6px !important; } .scroll { order:3; }
+      .lbl, .left::after { font-size:13px !important; font-weight:700; letter-spacing:.09em; text-transform:uppercase; color:var(--text); text-decoration:underline; text-decoration-thickness:3px; text-underline-offset:6px; }
+      .lbl { text-decoration-color:#d9694f; margin-bottom:2px; }
+      .left::after { content:'Dinner ideas'; display:block; margin-top:30px; text-decoration-color:#c08f22; }
+      :host([night]) .lbl { color:#f0937a; text-decoration:none; } :host([night]) .left::after { color:#e8b84f; text-decoration:none; }
+      .ttl { margin-top:16px !important; font-size:24px !important; }
+      .meta:empty, .tags:empty { display:none !important; }
+      .tags { margin-top:8px !important; } .tag { font-size:12px !important; padding:3px 9px !important; }
+      .acts { margin-top:16px !important; padding-top:0 !important; grid-template-columns:repeat(3, minmax(0,1fr)) !important; gap:12px !important; }
+      .acts button, .acts .go { height:62px !important; flex-direction:column !important; gap:4px !important; font-size:13px !important; padding:0 6px !important; line-height:1.15; text-align:center; --mdc-icon-size:22px !important; }`,
       `.wrap, .det { height:calc(100dvh - 64px) !important; padding:4px 6px 10px !important; background:none !important; }
        .tile .cap { display:-webkit-box !important; -webkit-box-orient:vertical !important; -webkit-line-clamp:3 !important; overflow:hidden !important; max-height:none !important; height:auto !important; }`],
   };
@@ -2149,7 +2164,16 @@ window.customCards.push({ type: 'tv-remote-panel', name: 'TV Remote Panel', desc
       const B = customElements.get(base);
       class Pop extends B {
         setConfig(c) { super.setConfig(Object.assign({}, c, { overlay: false, mode: c && c.mode ? c.mode : 'full' })); }
-        _render() { super._render(); this._inject(); }
+        _render() {
+          super._render(); this._inject();
+          if (tag !== 'bayside-recipe-panel' || !this.shadowRoot) return;
+          const st = (id) => (this._h && this._h.states[id] || {}).state;
+          this.toggleAttribute('night', st('binary_sensor.dashboard_night') === 'on' || st('input_boolean.halloween_theme') === 'on');
+          const done = this.shadowRoot.querySelector('.acts .go.done');
+          if (done && !done.__bay) { done.__bay = true; done.innerHTML = '<ha-icon icon="mdi:close-circle-outline"></ha-icon>Clear tonight'; }
+          const go = this.shadowRoot.querySelector('.acts .go:not(.done)');
+          if (go && !go.__bay) { go.__bay = true; go.innerHTML = '<ha-icon icon="mdi:check-bold"></ha-icon>Cook tonight'; }
+        }
         _inject() {
           const r = this.shadowRoot; if (!r || r.querySelector('style[data-bay]')) return;
           const s = document.createElement('style'); s.setAttribute('data-bay', ''); s.textContent = css; r.appendChild(s);
