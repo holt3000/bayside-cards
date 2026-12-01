@@ -3128,7 +3128,10 @@ customElements.whenDefined('cast-music-panel').then(() => {
 // 
 // ───────── Cameras pop-up: one big live view with a recent picture behind it while the stream connects, and the other
 // cameras as picture tiles below (tap one to make it the live view). Config: cameras: [{ entity, name, snapshot (a
-// faster still-image camera entity), rotate (180 for an upside-down camera), light (a light to toggle from the view) }].
+// faster still-image camera entity), rotate (180 for an upside-down camera), light (a light to toggle from the view),
+// scrypted (Scrypted NVR card id: plays the live view in Scrypted's player, with audio; tap it for the full player
+// with talk) }]. Optional chrome (px, default 190): the height the pop-up's title and padding take up, used to shrink
+// the live view on wide screens so it and all the camera tiles fit without scrolling.
 (() => {
   if (customElements.get('bayside-cams')) return;
   const PAL = {
@@ -3212,7 +3215,13 @@ customElements.whenDefined('cast-music-panel').then(() => {
         .tl .nm i { width:7px; height:7px; border-radius:50%; background:#e5483c; }
         .tl.off .pic { opacity:.35; }
         .tl .ic { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#888; --mdc-icon-size:26px; }
-        @container (min-width: 760px) { .thumbs { grid-template-columns:repeat(4, minmax(0,1fr)); } }
+        .live scrypted-nvr-camera { display:block; width:100%; height:100%; }
+        @container (min-width: 760px) {
+          .thumbs { grid-template-columns:repeat(4, minmax(0,1fr)); }
+          /* Wide screens (iPad): size the live view so it plus the row of tiles fits the screen height. A tile row is
+             about 14% of the width tall (4 tiles at 16:9 plus gaps). */
+          .feat { width:min(100%, calc((100dvh - ${Number(this._c.chrome) || 190}px - 14px - 14cqw) * 16 / 9)); justify-self:center; }
+        }
       </style>
       <div class="lay">
         <div class="feat">
@@ -3238,9 +3247,18 @@ customElements.whenDefined('cast-music-panel').then(() => {
       const host = this.shadowRoot.getElementById('live');
       if (host && cur && this._liveFor !== cur.entity) {
         this._liveFor = cur.entity;
-        const helpers = await window.loadCardHelpers();
-        const card = helpers.createCardElement({ type: 'picture-entity', entity: cur.entity, camera_view: 'live', show_name: false, show_state: false, aspect_ratio: '16:9', tap_action: { action: 'none' }, hold_action: { action: 'none' } });
-        card.hass = this._h; this._live = card; host.innerHTML = ''; host.appendChild(card);
+        let card;
+        if (cur.scrypted != null && customElements.get('scrypted-nvr-camera')) {
+          // Scrypted's own player: live video with audio; a tap opens its full player (timeline, speaker, talk).
+          card = document.createElement('scrypted-nvr-camera');
+          card.setConfig({ id: cur.scrypted, live: true, destination: 'low-resolution', imageClick: 'popup', videoClick: 'popup', theme: this._P() === PAL.day ? 'light' : 'dark', style: 'width:100%; height:100%; aspect-ratio:16/9;' });
+        } else {
+          const helpers = await window.loadCardHelpers();
+          card = helpers.createCardElement({ type: 'picture-entity', entity: cur.entity, camera_view: 'live', show_name: false, show_state: false, aspect_ratio: '16:9', tap_action: { action: 'none' }, hold_action: { action: 'none' } });
+          card.hass = this._h;
+        }
+        if (this._liveFor !== cur.entity) return; // switched cameras while loading
+        this._live = card; host.innerHTML = ''; host.appendChild(card);
       }
       clearInterval(this._poll);
       this._poll = setInterval(() => this._tick(), 700);
