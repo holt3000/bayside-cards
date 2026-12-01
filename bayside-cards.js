@@ -3228,7 +3228,7 @@ customElements.whenDefined('cast-music-panel').then(() => {
           <div class="pic" id="fpic" style="${cached(cur.entity) ? `background-image:url('${cached(cur.entity)}')` : ''}"></div>
           ${off(cur) ? '<div class="msg"><ha-icon icon="mdi:video-off-outline"></ha-icon>Camera offline</div>' : `<div class="msg" id="fmsg" style="${cached(cur.entity) ? 'display:none' : ''}"><ha-icon icon="mdi:loading"></ha-icon>Connecting…</div><div class="live ${cur.rotate === 180 ? 'rot' : ''}" id="live"></div>`}
           <div class="chip"><i id="dot"></i>${esc(cur.name || cur.entity)}</div>
-          <div class="acts">${lt ? `<button class="ab ${lt.state === 'on' ? 'on' : ''}" data-a="light" title="Light"><ha-icon icon="mdi:light-flood-down"></ha-icon></button>` : ''}<button class="ab" data-a="full" title="Full screen"><ha-icon icon="mdi:arrow-expand"></ha-icon></button></div>
+          <div class="acts">${cur.scrypted != null && !off(cur) ? `<button class="ab ${this._spk ? 'on' : ''}" data-a="spk" title="${this._spk ? 'Mute' : 'Listen'}"><ha-icon icon="${this._spk ? 'mdi:volume-high' : 'mdi:volume-off'}"></ha-icon></button><button class="ab ${this._mic ? 'on' : ''}" data-a="mic" title="${window.isSecureContext ? (this._mic ? 'Stop talking' : 'Talk') : 'Talk needs the app or an https address'}" ${window.isSecureContext ? '' : 'style="opacity:.45"'}><ha-icon icon="${this._mic ? 'mdi:microphone' : 'mdi:microphone-off'}"></ha-icon></button>` : ''}${lt ? `<button class="ab ${lt.state === 'on' ? 'on' : ''}" data-a="light" title="Light"><ha-icon icon="mdi:light-flood-down"></ha-icon></button>` : ''}<button class="ab" data-a="full" title="Full screen"><ha-icon icon="mdi:arrow-expand"></ha-icon></button></div>
         </div>
         <div class="thumbs">${cams.map((cam, i) => {
           const pic = cached(cam.entity);
@@ -3251,7 +3251,7 @@ customElements.whenDefined('cast-music-panel').then(() => {
         if (cur.scrypted != null && customElements.get('scrypted-nvr-camera')) {
           // Scrypted's own player: live video with audio; a tap opens its full player (timeline, speaker, talk).
           card = document.createElement('scrypted-nvr-camera');
-          card.setConfig({ id: cur.scrypted, live: true, destination: 'low-resolution', imageClick: 'popup', videoClick: 'popup', theme: this._P() === PAL.day ? 'light' : 'dark', style: 'width:100%; height:100%; aspect-ratio:16/9;' });
+          card.setConfig({ id: cur.scrypted, live: true, destination: 'low-resolution', imageClick: 'popup', videoClick: 'popup', theme: this._P() === PAL.day ? 'light' : 'dark', speakerOn: !!this._spk, microphoneOn: !!this._mic, style: 'width:100%; height:100%; aspect-ratio:16/9;' });
         } else {
           const helpers = await window.loadCardHelpers();
           card = helpers.createCardElement({ type: 'picture-entity', entity: cur.entity, camera_view: 'live', show_name: false, show_state: false, aspect_ratio: '16:9', tap_action: { action: 'none' }, hold_action: { action: 'none' } });
@@ -3301,12 +3301,27 @@ customElements.whenDefined('cast-music-panel').then(() => {
     }
     _click(e) {
       const t = e.target.closest('[data-i]');
-      if (t) { const i = Number(t.dataset.i); if (i !== this._cur) { this._stop(); this._cur = i; this._grab = 0; this._key = null; this._render(); } return; }
+      if (t) { const i = Number(t.dataset.i); if (i !== this._cur) { this._stop(); this._cur = i; this._grab = 0; this._spk = false; this._mic = false; this._key = null; this._render(); } return; }
       const b = e.target.closest('[data-a]'); if (!b) return;
       const cur = this._cams()[this._cur];
       this.dispatchEvent(new CustomEvent('haptic', { bubbles: true, composed: true, detail: 'light' }));
       if (b.dataset.a === 'light' && cur.light) this._h.callService('light', 'toggle', { entity_id: cur.light });
       if (b.dataset.a === 'full') this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: cur.entity } }));
+      if (b.dataset.a === 'spk') {
+        // Unmute the playing video right here in the tap, so the browser allows the sound; the setting also carries
+        // into a reconnect (talk toggles reconnect the player).
+        this._spk = !this._spk;
+        const v = findVideo(this.shadowRoot.getElementById('live'));
+        if (v) { v.muted = !this._spk; if (this._spk) v.play().catch(() => {}); }
+        b.classList.toggle('on', this._spk); b.title = this._spk ? 'Mute' : 'Listen';
+        const ic = b.querySelector('ha-icon'); if (ic) ic.setAttribute('icon', this._spk ? 'mdi:volume-high' : 'mdi:volume-off');
+      }
+      if (b.dataset.a === 'mic') {
+        if (!window.isSecureContext) return; // browsers only give the microphone to https pages and the app
+        // Talking turns listening on too, so it is a two-way conversation. The player reconnects with the mic open.
+        this._mic = !this._mic; if (this._mic) this._spk = true;
+        this._stop(); this._key = null; this._render();
+      }
     }
     getCardSize() { return 8; }
   }
