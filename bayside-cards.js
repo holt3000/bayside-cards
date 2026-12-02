@@ -3647,7 +3647,7 @@ const clock = (t) => { const d = new Date(t); const today = new Date().toDateStr
 const num = (v) => { const n = parseFloat(v); return isNaN(n) ? null : n; };
 const path = (pts) => pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
 
-// ───────── Internet speed chart: download and upload over 24 hours / 7 / 30 / 90 days (default 7), with a
+// ───────── Internet speed chart: download and upload over 24 hours / 7 / 30 / 90 days (default 7 days), with a
 // "last tested" line. Tap or drag on the chart to read a day. Config: download, upload, days (default 7).
 class BaysideSpeed extends HTMLElement {
   setConfig(c) {
