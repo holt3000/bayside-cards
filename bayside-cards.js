@@ -3692,7 +3692,7 @@ class BaysideSpeed extends HTMLElement {
       data.ul.forEach((s) => { if (s.mean != null) map.set(s.start, Object.assign(map.get(s.start) || {}, { t: s.start, ul: s.mean })); });
     }
     const rows = [...map.values()].sort((a, b) => a.t - b.t);
-    const W = 600; const H = 190; const L = 34; const R = 8; const T = 10; const B = 24;
+    const W = 600; const H = 170; const L = 34; const R = 8; const T = 10; const B = 24;
     const max = Math.max(10, ...rows.map((r) => Math.max(r.dl || 0, r.ul || 0)));
     const top = Math.ceil(max / (max > 200 ? 100 : max > 50 ? 25 : 10)) * (max > 200 ? 100 : max > 50 ? 25 : 10);
     const t0 = Date.now() - this._days * 86400000; const t1 = Date.now();
@@ -3717,7 +3717,7 @@ class BaysideSpeed extends HTMLElement {
       .v small i { width:9px; height:9px; display:inline-block; } .v b { font-size:24px; font-weight:800; letter-spacing:-.02em; line-height:1.15; } .v b span { font-size:12px; font-weight:700; color:var(--muted); margin-left:3px; }
       .when { font-size:11.5px; font-weight:700; color:var(--muted); margin-top:2px; }
       .seg { display:flex; background:var(--surf); padding:3px; gap:3px; }
-      .seg button { height:30px; padding:0 10px; font-size:12px; font-weight:800; color:var(--muted); }
+      .seg button { height:30px; padding:0 11px; font-size:12px; font-weight:800; color:var(--muted); background:transparent; }
       .seg button.on { background:var(--text); color:var(--surf); }
       svg.ch { display:block; width:100%; height:auto; margin-top:10px; touch-action:pan-y; cursor:crosshair; }
       svg text { font-size:11px; font-weight:600; fill:var(--muted); font-family:inherit; }
@@ -3794,8 +3794,8 @@ class BaysideSysbox extends HTMLElement {
         const p = pts.concat([[t1, pts[pts.length - 1][1]]]).map((q) => [Math.max(0, (q[0] - t0) / (t1 - t0)) * W, H - 3 - (q[1] / mx) * (H - 8)]);
         return `<path d="${path(p)}" fill="none" stroke="${c.spark[i].color || P.text}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`; }).join('');
       spark = `<div class="sp"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${lines}</svg>
-        <div class="lg">${c.spark.map((s) => { const st = this._h.states[s.entity]; const n = st && num(st.state);
-          return `<span><i style="background:${s.color || P.text}"></i>${nesc(s.name || '')}${n != null ? ` <b>${n.toLocaleString([], { maximumFractionDigits: n >= 100 ? 0 : 1 })}${nesc(s.unit != null ? s.unit : (st.attributes.unit_of_measurement === '%' ? '%' : ''))}</b>` : ''}</span>`; }).join('')}<em>${c.hours}h</em></div></div>`;
+        <div class="lg">${c.spark.map((s) => { const st = this._h.states[s.entity]; const n0 = st && num(st.state); const n = n0 != null ? n0 * (s.scale || 1) : null;
+          return `<span><i style="background:${s.color || P.text}"></i>${nesc(s.name || '')}${n != null ? ` <b>${n.toLocaleString([], { maximumFractionDigits: n >= 100 ? 0 : 1 })}${nesc(s.unit != null ? ' ' + s.unit : (st.attributes.unit_of_measurement === '%' ? '%' : ''))}</b>` : ''}</span>`; }).join('')}<em>${c.hours}h</em></div></div>`;
     }
     const cells = c.stats.map((s) => { const f = this._fmt(s);
       return `<div class="c ${f.bad ? 'bad' : f.warn ? 'warn' : ''}"><small>${nesc(s.label)}</small><b>${nesc(f.v)}${f.u ? `<span>${nesc(f.u)}</span>` : ''}</b></div>`; }).join('');
