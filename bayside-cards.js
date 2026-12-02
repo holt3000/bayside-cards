@@ -3623,6 +3623,245 @@ customElements.whenDefined('bayside-today').then(() => {
 })();
 }
 
+// ════════════════════════════════════════ Network pop-up cards: speed chart, system boxes, storage drives
+{
+// Shared look for the three cards (same palettes as the rest of Bayside).
+const NPAL = {
+  day: { surf: '#ffffff', tile: '#e4e1d9', text: '#1e1e1e', muted: '#5d5a54', red: '#b5483d', gold: '#c08f22', green: '#5f8f4a', sh: '#1e1e1e', line: 'rgba(0,0,0,.10)' },
+  night: { surf: '#3b3d43', tile: '#45484f', text: '#f3efe7', muted: '#bab6ae', red: '#d26b5f', gold: '#e8b84f', green: '#a9cf8a', sh: '#151618', line: 'rgba(255,255,255,.12)' },
+  halloween: { surf: '#2d2436', tile: '#3a2f45', text: '#f7eee2', muted: '#c4b3cf', red: '#e0731f', gold: '#8cff32', green: '#8cff32', sh: '#0c0910', line: 'rgba(255,255,255,.12)' },
+};
+const npal = (h) => ((h.states['input_boolean.halloween_theme'] || {}).state === 'on' ? NPAL.halloween : (h.states['binary_sensor.dashboard_night'] || {}).state === 'on' ? NPAL.night : NPAL.day);
+const nesc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const NBASE = (P) => `:host { display:block; padding:2px 6px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); color:${P.text}; container-type:inline-size;
+    --surf:${P.surf}; --tile:${P.tile}; --text:${P.text}; --muted:${P.muted}; --red:${P.red}; --gold:${P.gold}; --green:${P.green}; --sh:${P.sh}; --line:${P.line}; }
+  * { box-sizing:border-box; } button { font:inherit; border:none; cursor:pointer; padding:0; color:inherit; -webkit-tap-highlight-color:transparent; }`;
+const ago = (t) => {
+  const s = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000);
+  if (s < 60) return 'just now'; if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) { const h = Math.round(s / 3600); return `${h} hr${h > 1 ? 's' : ''} ago`; }
+  const d = Math.round(s / 86400); return `${d} day${d > 1 ? 's' : ''} ago`;
+};
+const clock = (t) => { const d = new Date(t); const today = new Date().toDateString() === d.toDateString();
+  return (today ? 'today ' : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ', ') + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(' ', '').toLowerCase(); };
+const num = (v) => { const n = parseFloat(v); return isNaN(n) ? null : n; };
+const path = (pts) => pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+
+// ───────── Internet speed chart: download and upload over 24 hours / 7 / 30 / 90 days (default 7), with a
+// "last tested" line. Tap or drag on the chart to read a day. Config: download, upload, days (default 7).
+class BaysideSpeed extends HTMLElement {
+  setConfig(c) {
+    this._c = Object.assign({ download: 'sensor.speedtest_download', upload: 'sensor.speedtest_upload', days: 7, ranges: [1, 7, 30, 90] }, c || {});
+    this._days = this._days || this._c.days; this._data = null; this._key = null;
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: 'open' });
+      this.shadowRoot.addEventListener('click', (e) => { const b = e.target.closest('[data-d]'); if (b && Number(b.dataset.d) !== this._days) { this._days = Number(b.dataset.d); this._data = null; this._sel = null; this._load(); this._render(); } });
+      const pick = (e) => { const svg = this.shadowRoot.querySelector('svg.ch'); if (!svg || !this._pts) return; const r = svg.getBoundingClientRect(); const x = ((e.touches ? e.touches[0].clientX : e.clientX) - r.left) / r.width * 600;
+        let best = 0; this._pts.forEach((p, i) => { if (Math.abs(p.x - x) < Math.abs(this._pts[best].x - x)) best = i; }); if (best !== this._sel) { this._sel = best; this._render(); } };
+      this.shadowRoot.addEventListener('pointerdown', (e) => { if (e.target.closest('svg.ch')) { this._drag = true; pick(e); } });
+      this.shadowRoot.addEventListener('pointermove', (e) => { if (this._drag) pick(e); });
+      window.addEventListener('pointerup', () => { this._drag = false; });
+    }
+  }
+  set hass(h) {
+    this._h = h;
+    const d = h.states[this._c.download]; const u = h.states[this._c.upload];
+    const k = [d && d.state, d && d.last_updated, u && u.state, npal(h).surf].join('|');
+    if (k !== this._key) { const first = !this._key; this._key = k; if (first || !this._data) this._load(); else this._render(); }
+  }
+  connectedCallback() { clearInterval(this._tick); this._tick = setInterval(() => this._render(), 60000); }
+  disconnectedCallback() { clearInterval(this._tick); }
+  async _load() {
+    if (!this._h || this._loading) return; this._loading = true;
+    const days = this._days; const end = new Date(); const start = new Date(end.getTime() - days * 86400000);
+    try {
+      const r = await this._h.callWS({ type: 'recorder/statistics_during_period', start_time: start.toISOString(), end_time: end.toISOString(),
+        statistic_ids: [this._c.download, this._c.upload], period: days <= 7 ? 'hour' : 'day', types: ['mean'] });
+      if (days === this._days) this._data = { days, dl: r[this._c.download] || [], ul: r[this._c.upload] || [] };
+    } catch (_) { this._data = { days, dl: [], ul: [] }; }
+    this._loading = false; this._render();
+  }
+  _render() {
+    if (!this._h) return;
+    const P = npal(this._h); const c = this._c; const d = this._h.states[c.download];
+    const data = this._data && this._data.days === this._days ? this._data : null;
+    // join both series on time
+    const map = new Map();
+    if (data) {
+      data.dl.forEach((s) => { if (s.mean != null) map.set(s.start, Object.assign(map.get(s.start) || {}, { t: s.start, dl: s.mean })); });
+      data.ul.forEach((s) => { if (s.mean != null) map.set(s.start, Object.assign(map.get(s.start) || {}, { t: s.start, ul: s.mean })); });
+    }
+    const rows = [...map.values()].sort((a, b) => a.t - b.t);
+    const W = 600; const H = 190; const L = 34; const R = 8; const T = 10; const B = 24;
+    const max = Math.max(10, ...rows.map((r) => Math.max(r.dl || 0, r.ul || 0)));
+    const top = Math.ceil(max / (max > 200 ? 100 : max > 50 ? 25 : 10)) * (max > 200 ? 100 : max > 50 ? 25 : 10);
+    const t0 = Date.now() - this._days * 86400000; const t1 = Date.now();
+    const X = (t) => L + ((t - t0) / (t1 - t0)) * (W - L - R); const Y = (v) => T + (1 - v / top) * (H - T - B);
+    this._pts = rows.map((r) => ({ x: X(r.t), r }));
+    const line = (k) => { const p = rows.filter((r) => r[k] != null).map((r) => [X(r.t), Y(r[k])]); return p.length ? path(p) : ''; };
+    const area = (k) => { const p = rows.filter((r) => r[k] != null).map((r) => [X(r.t), Y(r[k])]); return p.length > 1 ? `${path(p)} L${p[p.length - 1][0].toFixed(1)} ${H - B} L${p[0][0].toFixed(1)} ${H - B} Z` : ''; };
+    const grid = [0, 0.5, 1].map((f) => { const v = top * f; const y = Y(v); return `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="${P.line}" stroke-dasharray="${f ? '3 4' : '0'}"/><text x="${L - 6}" y="${y + 4}" text-anchor="end">${Math.round(v)}</text>`; }).join('');
+    const fmtX = (t) => (this._days <= 1 ? new Date(t).toLocaleTimeString([], { hour: 'numeric' }).replace(' ', '').toLowerCase() : new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' }));
+    const xl = [0, 0.5, 1].map((f, i) => { const t = t0 + f * (t1 - t0); return `<text x="${X(t)}" y="${H - 6}" text-anchor="${['start', 'middle', 'end'][i]}">${f === 1 ? 'Now' : fmtX(t)}</text>`; }).join('');
+    const avg = (k) => { const v = rows.map((r) => r[k]).filter((x) => x != null); return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null; };
+    const sel = this._sel != null ? this._pts[this._sel] : null;
+    const label = { 1: '24h', 7: '7 days', 30: '30 days', 90: '90 days' };
+    const cDl = '#4f7cac'; const cUl = '#c2932f';
+    const selTxt = sel ? `${this._days <= 7 ? new Date(sel.r.t).toLocaleString([], { weekday: 'short', hour: 'numeric' }).replace(' ', ' ') : new Date(sel.r.t).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}` : `Average · ${label[this._days] || this._days + ' days'}`;
+    const vDl = sel ? sel.r.dl : avg('dl'); const vUl = sel ? sel.r.ul : avg('ul');
+    this.shadowRoot.innerHTML = `<style>${NBASE(P)}
+      .box { background:var(--tile); padding:14px 14px 12px; }
+      .top { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+      .vals { display:flex; gap:18px; align-items:baseline; }
+      .v { display:flex; flex-direction:column; } .v small { font-size:10.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); display:flex; align-items:center; gap:5px; }
+      .v small i { width:9px; height:9px; display:inline-block; } .v b { font-size:24px; font-weight:800; letter-spacing:-.02em; line-height:1.15; } .v b span { font-size:12px; font-weight:700; color:var(--muted); margin-left:3px; }
+      .when { font-size:11.5px; font-weight:700; color:var(--muted); margin-top:2px; }
+      .seg { display:flex; background:var(--surf); padding:3px; gap:3px; }
+      .seg button { height:30px; padding:0 10px; font-size:12px; font-weight:800; color:var(--muted); }
+      .seg button.on { background:var(--text); color:var(--surf); }
+      svg.ch { display:block; width:100%; height:auto; margin-top:10px; touch-action:pan-y; cursor:crosshair; }
+      svg text { font-size:11px; font-weight:600; fill:var(--muted); font-family:inherit; }
+      .foot { margin-top:6px; display:flex; align-items:center; gap:7px; font-size:12px; font-weight:700; color:var(--muted); --mdc-icon-size:16px; }
+      .foot b { color:var(--text); font-weight:800; }
+      .foot.old b { color:var(--red); }
+      .none { padding:40px 0; text-align:center; font-size:13px; color:var(--muted); }
+    </style><div class="box">
+      <div class="top">
+        <div><div class="vals">
+          <div class="v"><small><i style="background:${cDl}"></i>Download</small><b>${vDl != null ? Math.round(vDl) : '—'}<span>Mbps</span></b></div>
+          <div class="v"><small><i style="background:${cUl}"></i>Upload</small><b>${vUl != null ? Math.round(vUl) : '—'}<span>Mbps</span></b></div>
+        </div><div class="when">${nesc(selTxt)}</div></div>
+        <div class="seg">${(c.ranges || [1, 7, 30, 90]).map((n) => `<button data-d="${n}" class="${n === this._days ? 'on' : ''}">${n === 1 ? '24h' : n + 'd'}</button>`).join('')}</div>
+      </div>
+      ${!data ? '<div class="none">Loading…</div>' : !rows.length ? '<div class="none">No speed tests in this range yet</div>' : `<svg class="ch" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        ${grid}${xl}
+        <path d="${area('dl')}" fill="${cDl}" opacity=".12"/><path d="${area('ul')}" fill="${cUl}" opacity=".10"/>
+        <path d="${line('dl')}" fill="none" stroke="${cDl}" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+        <path d="${line('ul')}" fill="none" stroke="${cUl}" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+        ${sel ? `<line x1="${sel.x}" x2="${sel.x}" y1="${T}" y2="${H - B}" stroke="${P.text}" stroke-width="1" opacity=".5"/>${sel.r.dl != null ? `<circle cx="${sel.x}" cy="${Y(sel.r.dl)}" r="4.5" fill="${cDl}" stroke="${P.tile}" stroke-width="2"/>` : ''}${sel.r.ul != null ? `<circle cx="${sel.x}" cy="${Y(sel.r.ul)}" r="4.5" fill="${cUl}" stroke="${P.tile}" stroke-width="2"/>` : ''}` : ''}
+      </svg>`}
+      <div class="foot ${d && Date.now() - new Date(d.last_updated).getTime() > 6 * 3600000 ? 'old' : ''}"><ha-icon icon="mdi:history"></ha-icon>Last speed test <b>${d ? nesc(ago(d.last_updated)) : '—'}</b>${d ? ` · ${nesc(clock(d.last_updated))}` : ''}</div>
+    </div>`;
+  }
+  getCardSize() { return 5; }
+}
+if (!customElements.get('bayside-speed')) customElements.define('bayside-speed', BaysideSpeed);
+
+// ───────── System box: a 24-hour sparkline and a grid of readings for one machine or service.
+// Config: spark: [{ entity, name, color }], hours (24), stats: [{ label, entity, fmt, unit, decimals, scale, warn }]
+//   fmt: 'num' (default), 'pct', 'online' (binary sensor), 'ago' (timestamp), 'state', 'update' (update entity), 'power' (rpi power, on = low)
+class BaysideSysbox extends HTMLElement {
+  setConfig(c) { this._c = Object.assign({ hours: 24, spark: [], stats: [] }, c || {}); this._hist = null; this._key = null; if (!this.shadowRoot) this.attachShadow({ mode: 'open' }); }
+  set hass(h) {
+    this._h = h;
+    const ids = this._c.stats.map((s) => s.entity).concat(this._c.spark.map((s) => s.entity));
+    const k = ids.map((id) => (h.states[id] || {}).state).join('|') + npal(h).surf;
+    if (k !== this._key) { this._key = k; this._render(); }
+    if (this._c.spark.length && (!this._histAt || Date.now() - this._histAt > 300000)) this._loadHist();
+  }
+  async _loadHist() {
+    this._histAt = Date.now();
+    const end = new Date(); const start = new Date(end.getTime() - this._c.hours * 3600000);
+    try {
+      const r = await this._h.callWS({ type: 'history/history_during_period', start_time: start.toISOString(), end_time: end.toISOString(),
+        entity_ids: this._c.spark.map((s) => s.entity), minimal_response: true, no_attributes: true, significant_changes_only: false });
+      this._hist = {}; this._t0 = start.getTime(); this._t1 = end.getTime();
+      Object.keys(r).forEach((id) => { this._hist[id] = r[id].map((p) => [(p.lu != null ? p.lu * 1000 : new Date(p.last_updated || p.last_changed).getTime()), num(p.s != null ? p.s : p.state)]).filter((p) => p[1] != null); });
+    } catch (_) { this._hist = {}; }
+    this._render();
+  }
+  _fmt(s) {
+    const st = this._h.states[s.entity]; if (!st || ['unknown', 'unavailable'].includes(st.state)) return { v: '—', bad: !!st && st.state === 'unavailable' && s.fmt === 'online' };
+    const f = s.fmt || 'num'; const v = st.state;
+    if (f === 'online') return v === 'on' ? { v: 'Online', good: true } : { v: 'Offline', bad: true };
+    if (f === 'power') return v === 'on' ? { v: 'Low', bad: true } : { v: 'OK', good: true };
+    if (f === 'update') return v === 'on' ? { v: 'Update', warn: true } : { v: 'Current', good: true };
+    if (f === 'ago') { const t = new Date(v); return isNaN(t) ? { v } : { v: ago(t).replace(' ago', '') }; }
+    if (f === 'state') return { v: String(v).replace(/^./, (x) => x.toUpperCase()) };
+    let n = num(v); if (n == null) return { v };
+    n *= s.scale || 1; const dec = s.decimals != null ? s.decimals : f === 'pct' || Math.abs(n) >= 100 ? 0 : 1;
+    const txt = n.toLocaleString([], { maximumFractionDigits: dec, minimumFractionDigits: dec });
+    return { v: txt, u: f === 'pct' ? '%' : s.unit || '', warn: s.warn != null && n >= s.warn };
+  }
+  _render() {
+    if (!this._h) return; const P = npal(this._h); const c = this._c;
+    const W = 300; const H = 54;
+    let spark = '';
+    if (c.spark.length) {
+      const all = this._hist ? c.spark.map((s) => this._hist[s.entity] || []) : [];
+      const mx = Math.max(1, ...all.flat().map((p) => p[1]));
+      const lines = all.map((pts, i) => { if (!pts.length) return ''; const t0 = this._t0; const t1 = this._t1;
+        const p = pts.concat([[t1, pts[pts.length - 1][1]]]).map((q) => [Math.max(0, (q[0] - t0) / (t1 - t0)) * W, H - 3 - (q[1] / mx) * (H - 8)]);
+        return `<path d="${path(p)}" fill="none" stroke="${c.spark[i].color || P.text}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`; }).join('');
+      spark = `<div class="sp"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${lines}</svg>
+        <div class="lg">${c.spark.map((s) => { const st = this._h.states[s.entity]; const n = st && num(st.state);
+          return `<span><i style="background:${s.color || P.text}"></i>${nesc(s.name || '')}${n != null ? ` <b>${n.toLocaleString([], { maximumFractionDigits: n >= 100 ? 0 : 1 })}${nesc(s.unit != null ? s.unit : (st.attributes.unit_of_measurement === '%' ? '%' : ''))}</b>` : ''}</span>`; }).join('')}<em>${c.hours}h</em></div></div>`;
+    }
+    const cells = c.stats.map((s) => { const f = this._fmt(s);
+      return `<div class="c ${f.bad ? 'bad' : f.warn ? 'warn' : ''}"><small>${nesc(s.label)}</small><b>${nesc(f.v)}${f.u ? `<span>${nesc(f.u)}</span>` : ''}</b></div>`; }).join('');
+    this.shadowRoot.innerHTML = `<style>${NBASE(P)}
+      .box { background:var(--tile); padding:12px; display:flex; flex-direction:column; gap:10px; height:100%; }
+      .sp svg { display:block; width:100%; height:54px; }
+      .lg { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:6px; font-size:11.5px; font-weight:700; color:var(--muted); align-items:center; }
+      .lg span { display:flex; align-items:center; gap:5px; } .lg i { width:9px; height:9px; } .lg b { color:var(--text); font-weight:800; } .lg em { margin-left:auto; font-style:normal; font-size:10.5px; opacity:.8; }
+      .g { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:6px; }
+      @container (max-width: 330px) { .g { grid-template-columns:repeat(2, minmax(0,1fr)); } }
+      .c { background:var(--surf); padding:8px 9px 9px; min-width:0; border-left:3px solid transparent; }
+      .c small { display:block; font-size:9.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .c b { display:block; margin-top:3px; font-size:16px; font-weight:800; letter-spacing:-.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .c b span { font-size:11px; font-weight:700; color:var(--muted); margin-left:2px; }
+      .c.warn { border-left-color:var(--gold); } .c.bad { border-left-color:var(--red); } .c.bad b { color:var(--red); }
+    </style><div class="box">${spark}<div class="g">${cells}</div></div>`;
+  }
+  getCardSize() { return 3; }
+}
+if (!customElements.get('bayside-sysbox')) customElements.define('bayside-sysbox', BaysideSysbox);
+
+// ───────── Storage drives: a bar per drive (usage %, free space), fullest first, disconnected drives at the end.
+// Config: drives: [{ name, usage (entity, %), free (entity, GiB), icon }], sort ('full' | 'config'), warn (85), full (93)
+class BaysideDrives extends HTMLElement {
+  setConfig(c) { this._c = Object.assign({ drives: [], sort: 'full', warn: 85, full: 93 }, c || {}); this._key = null; if (!this.shadowRoot) this.attachShadow({ mode: 'open' }); }
+  set hass(h) {
+    this._h = h; const k = this._c.drives.map((d) => (h.states[d.usage] || {}).state + (h.states[d.free] || {}).state).join('|') + npal(h).surf;
+    if (k !== this._key) { this._key = k; this._render(); }
+  }
+  _render() {
+    if (!this._h) return; const P = npal(this._h); const c = this._c;
+    const size = (g) => (g >= 1024 ? `${(g / 1024).toFixed(g >= 10240 ? 0 : 1)} TB` : `${Math.round(g)} GB`);
+    let rows = c.drives.map((d, i) => { const u = this._h.states[d.usage]; const f = this._h.states[d.free]; const p = u && num(u.state); const fr = f && num(f.state);
+      return { d, i, p, fr, on: p != null }; });
+    if (c.sort === 'full') rows.sort((a, b) => (b.on - a.on) || ((b.p || 0) - (a.p || 0)) || a.i - b.i);
+    const used = rows.filter((r) => r.on);
+    const html = rows.map((r) => {
+      if (!r.on) return `<div class="r off"><ha-icon icon="${nesc(r.d.icon || 'mdi:harddisk')}"></ha-icon><div class="n">${nesc(r.d.name)}</div><div class="s">Not connected</div></div>`;
+      const lvl = r.p >= c.full ? 'full' : r.p >= c.warn ? 'warn' : '';
+      const tot = r.fr != null ? r.fr / Math.max(0.001, 1 - r.p / 100) : null;
+      return `<div class="r ${lvl}"><ha-icon icon="${nesc(r.d.icon || 'mdi:harddisk')}"></ha-icon>
+        <div class="n">${nesc(r.d.name)}${tot ? `<small>${size(tot)}</small>` : ''}</div>
+        <div class="s"><b>${Math.round(r.p)}%</b>${r.fr != null ? ` · ${size(r.fr)} free` : ''}</div>
+        <div class="bar"><i style="width:${Math.min(100, Math.max(1, r.p))}%"></i></div></div>`; }).join('');
+    const tight = used.filter((r) => r.p >= c.warn).length;
+    this.shadowRoot.innerHTML = `<style>${NBASE(P)}
+      .box { background:var(--tile); padding:12px; }
+      .sum { font-size:12px; font-weight:700; color:var(--muted); margin:0 2px 10px; } .sum b { color:var(--text); }
+      .list { display:grid; grid-template-columns:1fr; gap:8px; }
+      @container (min-width: 620px) { .list { grid-template-columns:1fr 1fr; } }
+      .r { background:var(--surf); padding:10px 12px 11px; display:grid; grid-template-columns:24px minmax(0,1fr) auto; align-items:center; gap:4px 10px; }
+      .r ha-icon { --mdc-icon-size:20px; color:var(--muted); grid-row:1 / span 2; align-self:start; margin-top:1px; }
+      .n { font-size:14.5px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .n small { font-size:11px; font-weight:700; color:var(--muted); margin-left:6px; }
+      .s { font-size:12px; font-weight:700; color:var(--muted); white-space:nowrap; } .s b { color:var(--text); font-size:14px; }
+      .bar { grid-column:2 / span 2; height:8px; background:var(--tile); overflow:hidden; }
+      .bar i { display:block; height:100%; background:#4f7cac; }
+      .warn .bar i { background:var(--gold); } .warn .s b { color:var(--gold); }
+      .full .bar i { background:var(--red); } .full .s b { color:var(--red); } .full ha-icon { color:var(--red); }
+      .off { opacity:.55; } .off .s { font-style:italic; }
+    </style><div class="box"><div class="sum"><b>${used.length}</b> drive${used.length === 1 ? '' : 's'} connected${tight ? ` · <b>${tight}</b> nearly full` : ''}</div><div class="list">${html}</div></div>`;
+  }
+  getCardSize() { return 4; }
+}
+if (!customElements.get('bayside-drives')) customElements.define('bayside-drives', BaysideDrives);
+}
+
 // ════════════════════════════════════════ Cast dashboard extras: Halloween palette, clock, calendar and recipe touches (cast-clock)
 {
 // Seasonal palette override for the cast panels (music, recipes, weather).
