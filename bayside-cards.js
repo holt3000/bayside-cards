@@ -2793,7 +2793,7 @@ customElements.whenDefined('bayside-today').then(() => {
         const first = (p) => String(p.attributes.friendly_name || '').split(' ')[0];
         const val = away.length === ppl.length ? 'Nobody home' : away.map(first).join(' & ') + ' away';
         const sub = away.map((p) => `${first(p)}: ${p.state === 'not_home' ? 'Away' : cap(p.state)}`).join(' · ');
-        rows.push({ icon: 'mdi:home-account', v: val, s: sub, dots: ppl.map((p) => p.state === 'home') });
+        rows.push({ icon: 'mdi:home-account', v: val, s: sub, dots: ppl.map((p) => p.state === 'home'), hash: c.people_hash || '#away' });
       }
       const cl = st(c.climate);
       if (cl) {
@@ -3344,7 +3344,7 @@ customElements.whenDefined('cast-music-panel').then(() => {
   const TINT = { den: '#c9645a', 'living-room': '#c2932f', courtyard: '#5d7f86', bedroom: '#6f6a8a', kitchen: '#7d8a4e', garage: '#4f7cac',
     'boys-room': '#d08a3e', dining: '#a0624a', 'toy-closet': '#8a5a8c', hallway: '#5f7a6a', bathroom: '#4a8a8a', 'guest-room': '#8a8580',
     music: '#c9645a', tvs: '#c2932f', cameras: '#4f7cac', ac: '#6fa8dc', recipes: '#7d8a4e', shopping: '#7d8a4e', network: '#5d7f86',
-    car: '#c2932f', points: '#6fa8dc', calendar: '#c75b4f', weather: '#6fa8dc' };
+    car: '#c2932f', away: '#c2932f', points: '#6fa8dc', calendar: '#c75b4f', weather: '#6fa8dc' };
   window.__bayTint = TINT;
   const sync = () => {
     const on = location.pathname.startsWith('/bayside-mobile');
@@ -3968,6 +3968,118 @@ class BaysideSegments extends HTMLElement {
   getCardSize() { return 5; }
 }
 if (!customElements.get('bayside-segments')) customElements.define('bayside-segments', BaysideSegments);
+}
+
+// ════════════════════════════════════════ Who's away (bayside-away) — details under the map in the Away pop-up
+{
+// Config: people: [{ person, name, phone (sensor prefix of the phone's Companion app, e.g. 'sensor.jh_iphone') }],
+// car: { name, tracker, fuel, range, updated, tires: [psi sensors] }
+const APAL = {
+  day: { surf: '#ffffff', tile: '#e4e1d9', text: '#1e1e1e', muted: '#5d5a54', red: '#b5483d', gold: '#c08f22', sh: '#1e1e1e' },
+  night: { surf: '#3b3d43', tile: '#45484f', text: '#f3efe7', muted: '#bab6ae', red: '#d26b5f', gold: '#e8b84f', sh: '#151618' },
+  halloween: { surf: '#2d2436', tile: '#3a2f45', text: '#f7eee2', muted: '#c4b3cf', red: '#e0731f', gold: '#8cff32', sh: '#0c0910' },
+};
+const aesc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const since = (t) => { const s = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000);
+  if (s < 90) return 'just now'; if (s < 3600) return `${Math.round(s / 60)} min`; if (s < 86400) { const h = Math.floor(s / 3600); const m = Math.round((s % 3600) / 60); return m && h < 6 ? `${h} hr ${m} min` : `${h} hr`; }
+  return `${Math.round(s / 86400)} days`; };
+const miles = (a, b) => { const R = 3958.8; const r = Math.PI / 180; const dLa = (b[0] - a[0]) * r; const dLo = (b[1] - a[1]) * r;
+  const x = Math.sin(dLa / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLo / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); };
+const ACT = { Automotive: ['Driving', 'mdi:car'], Walking: ['Walking', 'mdi:walk'], Running: ['Running', 'mdi:run'], Cycling: ['Cycling', 'mdi:bike'], Stationary: ['Not moving', 'mdi:map-marker'] };
+class BaysideAway extends HTMLElement {
+  setConfig(c) { this._c = Object.assign({ people: [] }, c || {}); this._key = null; if (!this.shadowRoot) { this.attachShadow({ mode: 'open' }); this.shadowRoot.addEventListener('click', (e) => this._click(e)); } }
+  _ids() { const c = this._c; const ids = ['zone.home', 'binary_sensor.dashboard_night', 'input_boolean.halloween_theme'];
+    c.people.forEach((p) => { ids.push(p.person); if (p.phone) ['battery_level', 'battery_state', 'activity', 'geocoded_location', 'connection_type', 'ssid', 'audio_output', 'steps'].forEach((k) => ids.push(`${p.phone}_${k}`)); });
+    if (c.car) ids.push(c.car.tracker, c.car.fuel, c.car.range, c.car.updated, ...(c.car.tires || [])); return ids.filter(Boolean); }
+  set hass(h) { this._h = h; const k = this._ids().map((id) => { const s = h.states[id]; return s ? s.state + (s.attributes.latitude || '') : ''; }).join('|'); if (k !== this._key) { this._key = k; this._render(); }
+    clearTimeout(this._t); this._t = setTimeout(() => { this._key = null; this.hass = this._h; }, 60000); }
+  _st(id) { return id && this._h.states[id]; }
+  _v(id) { const s = this._st(id); return s && !['unknown', 'unavailable', ''].includes(s.state) ? s.state : null; }
+  _click(e) { const b = e.target.closest('[data-more]'); if (b) this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: b.dataset.more } })); }
+  _where(s) { if (!s) return '—'; if (s.state === 'home') return 'Home'; if (s.state === 'not_home') return 'Away'; const z = Object.values(this._h.states).find((x) => x.entity_id.startsWith('zone.') && x.attributes.friendly_name && x.attributes.friendly_name.trim().toLowerCase() === s.state.trim().toLowerCase()); return (z ? z.attributes.friendly_name : s.state).trim(); }
+  _render() {
+    if (!this._h) return; const h = this._h; const c = this._c;
+    const P = (h.states['input_boolean.halloween_theme'] || {}).state === 'on' ? APAL.halloween : (h.states['binary_sensor.dashboard_night'] || {}).state === 'on' ? APAL.night : APAL.day;
+    const home = this._st('zone.home'); const hp = home && [home.attributes.latitude, home.attributes.longitude];
+    const dist = (s) => (s && hp && s.attributes.latitude != null ? miles(hp, [s.attributes.latitude, s.attributes.longitude]) : null);
+    const fmtMi = (d) => (d == null ? null : d < 0.2 ? 'At home' : `${d < 10 ? d.toFixed(1) : Math.round(d)} mi`);
+    const maps = (s) => (s && s.attributes.latitude != null ? `https://maps.apple.com/?ll=${s.attributes.latitude},${s.attributes.longitude}&q=${encodeURIComponent((s.attributes.friendly_name || '').split(' ')[0])}` : null);
+    const car = c.car && this._st(c.car.tracker);
+    const people = c.people.map((p) => ({ p, s: this._st(p.person) })).filter((x) => x.s).sort((a, b) => (a.s.state === 'home') - (b.s.state === 'home'));
+    const chip = (ic, lab, val, cls) => (val == null ? '' : `<div class="ch ${cls || ''}"><ha-icon icon="${ic}"></ha-icon><div><small>${aesc(lab)}</small><b>${aesc(val)}</b></div></div>`);
+    const cards = people.map(({ p, s }) => {
+      const home0 = s.state === 'home'; const name = p.name || String(s.attributes.friendly_name || '').split(' ')[0];
+      const ph = p.phone || ''; const act = this._v(`${ph}_activity`); const a = ACT[act] || null;
+      const geo = this._v(`${ph}_geocoded_location`); const place = geo ? geo.split('\n').slice(0, 2).join(', ').replace(/ \d{5}$/, '').replace(/, United States$/, '') : null;
+      const bat = this._v(`${ph}_battery_level`); const bst = this._v(`${ph}_battery_state`); const ssid = this._v(`${ph}_ssid`); const ct = this._v(`${ph}_connection_type`); const audio = this._v(`${ph}_audio_output`);
+      const inCar = car && car.state !== 'home' && ((ssid && /hyundai|santa ?fe/i.test(ssid)) || audio === 'CarPlay');
+      const d = dist(s);
+      const status = home0 ? 'Home' : (a && act !== 'Stationary' ? a[0] : this._where(s));
+      const sub = home0 ? `for ${since(s.last_changed)}` : [this._where(s) !== status && this._where(s) !== 'Away' ? this._where(s) : null, place && !/^\d/.test(place) ? place : place, `left ${since(s.last_changed)} ago`].filter(Boolean).filter((x, i, l) => l.indexOf(x) === i).join(' · ');
+      const link = maps(s);
+      return `<div class="pc ${home0 ? 'home' : 'away'}">
+        <div class="hd" data-more="${aesc(p.person)}">
+          <div class="av" style="${s.attributes.entity_picture ? `background-image:url('${aesc(s.attributes.entity_picture)}')` : ''}">${s.attributes.entity_picture ? '' : aesc(name[0] || '?')}<i class="${home0 ? 'h' : ''}"></i></div>
+          <div class="nm"><b>${aesc(name)}</b><span class="st">${a && !home0 ? `<ha-icon icon="${a[1]}"></ha-icon>` : ''}${aesc(status)}</span><span class="sb">${aesc(sub)}</span></div>
+          ${link && !home0 ? `<a class="go" href="${aesc(link)}" target="_blank" rel="noopener" aria-label="Open in Maps"><ha-icon icon="mdi:directions"></ha-icon></a>` : ''}
+        </div>
+        ${home0 ? '' : `<div class="chs">
+          ${chip('mdi:map-marker-distance', 'From home', fmtMi(d))}
+          ${chip(bst === 'Charging' ? 'mdi:battery-charging' : 'mdi:battery', 'Phone', bat != null ? `${bat}%${bst === 'Charging' ? ' ⚡' : ''}` : null, bat != null && Number(bat) <= 20 ? 'bad' : '')}
+          ${chip(inCar ? 'mdi:car-connected' : ct === 'Wi-Fi' ? 'mdi:wifi' : 'mdi:signal-cellular-3', inCar ? 'With' : 'On', inCar ? (c.car.name || 'the car') : ct === 'Wi-Fi' && ssid ? ssid : ct)}
+          ${chip('mdi:shoe-print', 'Steps today', this._v(`${ph}_steps`) != null ? Number(this._v(`${ph}_steps`)).toLocaleString() : null)}
+        </div>`}
+      </div>`;
+    }).join('');
+    let carHtml = '';
+    if (c.car && car) {
+      const fuel = this._v(c.car.fuel); const rng = this._v(c.car.range); const upd = this._v(c.car.updated);
+      const tires = (c.car.tires || []).map((t) => Number(this._v(t))).filter((x) => !isNaN(x) && x > 0);
+      const away0 = car.state !== 'home'; const d = dist(car); const link = maps(car);
+      const lo = tires.length ? Math.min(...tires) : null;
+      carHtml = `<div class="pc car ${away0 ? 'away' : 'home'}">
+        <div class="hd" data-more="${aesc(c.car.tracker)}">
+          <div class="av ic"><ha-icon icon="mdi:car-side"></ha-icon><i class="${away0 ? '' : 'h'}"></i></div>
+          <div class="nm"><b>${aesc(c.car.name || 'Car')}</b><span class="st">${aesc(this._where(car))}</span><span class="sb">${away0 && d != null ? aesc(fmtMi(d) + ' from home · ') : ''}${upd ? `updated ${aesc(since(upd))} ago` : ''}</span></div>
+          ${link && away0 ? `<a class="go" href="${aesc(link)}" target="_blank" rel="noopener" aria-label="Open in Maps"><ha-icon icon="mdi:directions"></ha-icon></a>` : ''}
+        </div>
+        <div class="fuel"><div class="fl"><span><ha-icon icon="mdi:gas-station"></ha-icon>Gas</span><b>${fuel != null ? Math.round(fuel) + '%' : '—'}</b><span class="rg">${rng != null ? Math.round(rng) + ' mi range' : ''}</span></div>
+          <div class="bar ${fuel != null && fuel < 20 ? 'low' : ''}"><i style="width:${fuel != null ? Math.max(2, Math.min(100, fuel)) : 0}%"></i></div></div>
+        ${tires.length ? `<div class="chs">${chip('mdi:car-tire-alert', 'Tires', `${lo}–${Math.max(...tires)} psi`, lo < 28 ? 'bad' : '')}${chip('mdi:counter', 'Odometer', this._v(c.car.odometer) != null ? Math.round(this._v(c.car.odometer)).toLocaleString() + ' mi' : null)}</div>` : ''}
+      </div>`;
+    }
+    this.shadowRoot.innerHTML = `<style>
+      :host { display:block; padding:2px 6px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); color:${P.text}; container-type:inline-size; }
+      * { box-sizing:border-box; }
+      .grid { display:grid; grid-template-columns:1fr; gap:12px; }
+      @container (min-width: 640px) { .grid { grid-template-columns:1fr 1fr; } }
+      .pc { background:${P.tile}; padding:12px; display:flex; flex-direction:column; gap:10px; }
+      .pc.away { border-left:4px solid ${P.gold}; }
+      .hd { display:flex; align-items:center; gap:12px; cursor:pointer; }
+      .av { position:relative; width:52px; height:52px; flex:0 0 auto; background:${P.surf} center/cover no-repeat; display:flex; align-items:center; justify-content:center; font-size:22px; font-weight:800; box-shadow:3px 3px 0 ${P.sh}; --mdc-icon-size:30px; }
+      .av i { position:absolute; right:-4px; bottom:-4px; width:14px; height:14px; border-radius:50%; background:${P.gold}; border:2px solid ${P.tile}; }
+      .av i.h { background:#5f8f4a; }
+      .nm { min-width:0; flex:1; display:flex; flex-direction:column; }
+      .nm b { font-size:18px; font-weight:800; line-height:1.15; }
+      .st { font-size:14px; font-weight:800; display:flex; align-items:center; gap:5px; --mdc-icon-size:17px; margin-top:1px; }
+      .away .st { color:${P.gold}; }
+      .sb { font-size:12px; font-weight:600; color:${P.muted}; margin-top:2px; }
+      .go { width:42px; height:42px; flex:0 0 auto; display:flex; align-items:center; justify-content:center; background:${P.surf}; color:${P.text}; --mdc-icon-size:22px; text-decoration:none; }
+      .chs { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:6px; }
+      .ch { background:${P.surf}; padding:8px 9px; display:flex; align-items:center; gap:8px; min-width:0; --mdc-icon-size:18px; }
+      .ch ha-icon { color:${P.muted}; flex:0 0 auto; }
+      .ch div { min-width:0; } .ch small { display:block; font-size:9.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:${P.muted}; }
+      .ch b { display:block; font-size:14px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .ch.bad b, .ch.bad ha-icon { color:${P.red}; }
+      .fuel { background:${P.surf}; padding:9px 10px 10px; }
+      .fl { display:flex; align-items:baseline; gap:8px; } .fl span { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:800; color:${P.muted}; text-transform:uppercase; letter-spacing:.06em; --mdc-icon-size:17px; }
+      .fl b { font-size:20px; font-weight:800; } .fl .rg { margin-left:auto; text-transform:none; letter-spacing:0; font-weight:700; }
+      .bar { margin-top:7px; height:9px; background:${P.tile}; } .bar i { display:block; height:100%; background:${P.gold}; } .bar.low i { background:${P.red}; }
+    </style><div class="grid">${cards}${carHtml}</div>`;
+  }
+  getCardSize() { return 6; }
+}
+if (!customElements.get('bayside-away')) customElements.define('bayside-away', BaysideAway);
 }
 
 // ════════════════════════════════════════ Cast dashboard extras: Halloween palette, clock, calendar and recipe touches (cast-clock)
