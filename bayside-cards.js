@@ -3972,7 +3972,7 @@ if (!customElements.get('bayside-segments')) customElements.define('bayside-segm
 
 // ════════════════════════════════════════ Who's away (bayside-away) — details under the map in the Away pop-up
 {
-// Config: people: [{ person, name, phone (sensor prefix of the phone's Companion app, e.g. 'sensor.jh_iphone') }],
+// Config: people: [{ person, name (short), phone (sensor prefix of the phone's Companion app, e.g. 'sensor.jh_iphone') }],
 // car: { name, tracker, fuel, range, updated, tires: [psi sensors] }
 const APAL = {
   day: { surf: '#ffffff', tile: '#e4e1d9', text: '#1e1e1e', muted: '#5d5a54', red: '#b5483d', gold: '#c08f22', sh: '#1e1e1e' },
