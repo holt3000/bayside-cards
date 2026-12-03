@@ -3994,6 +3994,20 @@ class BaysideAway extends HTMLElement {
   set hass(h) { this._h = h; const k = this._ids().map((id) => { const s = h.states[id]; return s ? s.state + (s.attributes.latitude || '') : ''; }).join('|'); if (k !== this._key) { this._key = k; this._render(); }
     clearTimeout(this._t); this._t = setTimeout(() => { this._key = null; this.hass = this._h; }, 60000); }
   _st(id) { return id && this._h.states[id]; }
+  // when someone actually left home: their last 'home' state in the past 2 days (passing through other zones doesn't count)
+  _left(pid, s) {
+    this._lh = this._lh || {}; const k = pid + '|' + s.last_changed; const hit = this._lh[pid];
+    if (hit && hit.k === k) return hit.t || s.last_changed;
+    if (!hit || hit.k !== k) {
+      this._lh[pid] = { k, t: null };
+      const end = new Date(); const start = new Date(end.getTime() - 2 * 86400000);
+      this._h.callWS({ type: 'history/history_during_period', start_time: start.toISOString(), end_time: end.toISOString(), entity_ids: [pid], minimal_response: true, no_attributes: true })
+        .then((r) => { const rows = (r[pid] || []).map((x) => ({ s: x.s != null ? x.s : x.state, t: x.lu != null ? x.lu * 1000 : new Date(x.last_changed || x.last_updated).getTime() }));
+          let t = null; for (let i = rows.length - 1; i > 0; i--) { if (rows[i - 1].s === 'home' && rows[i].s !== 'home') { t = rows[i].t; break; } }
+          if (this._lh[pid] && this._lh[pid].k === k && t) { this._lh[pid].t = new Date(t).toISOString(); this._render(); } }).catch(() => {});
+    }
+    return s.last_changed;
+  }
   _v(id) { const s = this._st(id); return s && !['unknown', 'unavailable', ''].includes(s.state) ? s.state : null; }
   _click(e) { const b = e.target.closest('[data-more]'); if (b) this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: b.dataset.more } })); }
   _where(s) { if (!s) return '—'; if (s.state === 'home') return 'Home'; if (s.state === 'not_home') return 'Away'; const z = Object.values(this._h.states).find((x) => x.entity_id.startsWith('zone.') && x.attributes.friendly_name && x.attributes.friendly_name.trim().toLowerCase() === s.state.trim().toLowerCase()); return (z ? z.attributes.friendly_name : s.state).trim(); }
@@ -4013,17 +4027,19 @@ class BaysideAway extends HTMLElement {
       </div><div class="cells">${o.cells.join('')}</div></div>`;
     const cards = away.map(({ p, s }) => {
       const name = p.name || String(s.attributes.friendly_name || '').split(' ')[0]; const ph = p.phone || '';
-      const act = this._v(`${ph}_activity`); const a = act && act !== 'Stationary' ? ACT[act] : null;
+      const actS = this._st(`${ph}_activity`); const act = this._v(`${ph}_activity`);
+      const fresh = actS && Date.now() - new Date(actS.last_updated).getTime() < 5 * 60000; // the phone only reports activity now and then
+      const a = act && act !== 'Stationary' && fresh ? ACT[act] : null;
       const geo = this._v(`${ph}_geocoded_location`);
       const town = geo ? (geo.split('\n').find((l) => !/^\d/.test(l)) || '').replace(/ [A-Z]{2} \d{5}(-\d{4})?$/, '').trim() : '';
       const zone = this._where(s); const place = zone !== 'Away' ? zone : town || 'Away';
       const bat = this._v(`${ph}_battery_level`); const bst = this._v(`${ph}_battery_state`); const ssid = this._v(`${ph}_ssid`); const ct = this._v(`${ph}_connection_type`); const audio = this._v(`${ph}_audio_output`);
       const inCar = car && car.state !== 'home' && ((ssid && /hyundai|santa ?fe/i.test(ssid)) || audio === 'CarPlay');
       return card({ more: p.person, pic: s.attributes.entity_picture, icon: 'mdi:account', name, status: a ? `${a[0]} · ${place}` : place, sicon: a ? a[1] : 'mdi:map-marker',
-        sub: `Left home at ${clock(s.last_changed)}`, link: maps(s), cells: [
+        sub: `Left home at ${clock(this._left(p.person, s))}`, link: maps(s), cells: [
           cell(bst === 'Charging' ? 'mdi:battery-charging' : 'mdi:battery', 'Phone', bat != null ? `${bat}%` : null, bat != null && Number(bat) <= 20 ? 'bad' : ''),
           cell(inCar ? 'mdi:car-connected' : ct === 'Wi-Fi' ? 'mdi:wifi' : 'mdi:signal-cellular-3', 'Connected', inCar ? (c.car.name || 'Car') : ct === 'Wi-Fi' && ssid ? ssid : ct),
-          cell('mdi:clock-outline', 'Out for', since(s.last_changed))] });
+          cell('mdi:clock-outline', 'Out for', since(this._left(p.person, s)))] });
     });
     if (c.car && car) {
       const fuel = this._v(c.car.fuel); const rng = this._v(c.car.range); const upd = this._v(c.car.updated);
@@ -4035,7 +4051,7 @@ class BaysideAway extends HTMLElement {
           cell('mdi:map-marker-distance', 'Range', rng != null ? `${Math.round(rng)} mi` : null),
           cell('mdi:car-tire-alert', 'Tires', lo != null ? `${lo}–${Math.max(...tires)} psi` : null, lo != null && lo < 28 ? 'bad' : '')] }));
     }
-    const homeRow = home.length ? `<div class="hm">${home.map(({ p, s }) => `<span data-more="${aesc(p.person)}"><i style="${s.attributes.entity_picture ? `background-image:url('${aesc(s.attributes.entity_picture)}')` : ''}"></i><b>${aesc(p.name || String(s.attributes.friendly_name || '').split(' ')[0])}</b> is home</span>`).join('')}</div>` : '';
+    const homeRow = home.length ? `<div class="hm"><em><ha-icon icon="mdi:home"></ha-icon>At home</em>${home.map(({ p, s }) => `<span data-more="${aesc(p.person)}"><i style="${s.attributes.entity_picture ? `background-image:url('${aesc(s.attributes.entity_picture)}')` : ''}"></i><b>${aesc(p.name || String(s.attributes.friendly_name || '').split(' ')[0])}</b><small>since ${aesc(clock(s.last_changed))}</small></span>`).join('')}</div>` : '';
     this.shadowRoot.innerHTML = `<style>
       :host { display:block; padding:2px 8px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); color:${P.text}; container-type:inline-size; }
       * { box-sizing:border-box; }
@@ -4054,10 +4070,12 @@ class BaysideAway extends HTMLElement {
       .c small { display:flex; align-items:center; gap:4px; font-size:9.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:${P.muted}; --mdc-icon-size:13px; white-space:nowrap; }
       .c b { display:block; margin-top:3px; font-size:15px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .c.bad b, .c.bad small { color:${P.red}; }
-      .hm { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:8px; }
-      .hm span { display:flex; align-items:center; gap:8px; background:${P.tile}; padding:6px 12px 6px 6px; font-size:13px; font-weight:600; color:${P.muted}; cursor:pointer; }
-      .hm b { color:${P.text}; font-weight:800; } .hm i { width:26px; height:26px; background:${P.surf} center/cover no-repeat; }
-    </style><div class="grid">${cards.join('')}${homeRow}</div>`;
+      .hm { grid-column:1 / -1; display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; background:${P.tile}; padding:8px 12px; }
+      .hm em { font-style:normal; display:flex; align-items:center; gap:6px; font-size:10.5px; font-weight:800; letter-spacing:.09em; text-transform:uppercase; color:${P.muted}; --mdc-icon-size:15px; }
+      .hm span { display:flex; align-items:center; gap:8px; cursor:pointer; }
+      .hm i { width:30px; height:30px; background:${P.surf} center/cover no-repeat; box-shadow:2px 2px 0 ${P.sh}; }
+      .hm b { font-size:14px; font-weight:800; } .hm small { font-size:11.5px; font-weight:600; color:${P.muted}; }
+    </style><div class="grid">${homeRow}${cards.join('')}</div>`;
   }
   getCardSize() { return 6; }
 }
