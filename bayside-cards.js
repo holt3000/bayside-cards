@@ -2810,7 +2810,11 @@ customElements.whenDefined('bayside-today').then(() => {
         * { box-sizing:border-box; }
         .sq { aspect-ratio:1/1; background:${P.surf}; color:${P.text}; padding:13px 14px calc(11px + var(--bay-swipe-pad, 0px)); display:flex; flex-direction:column; box-shadow:6px 6px 0 ${P.sh}; overflow:hidden; container-type:inline-size; }
         .lb { font-size:10.5px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:${P.red}; }
-        .rows { flex:1; display:flex; flex-direction:column; justify-content:flex-start; gap:8px; margin-top:6px; min-height:0; overflow:hidden; }
+        .rows { flex:1; display:flex; flex-direction:column; justify-content:flex-start; gap:8px; margin-top:6px; min-height:0; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; touch-action:pan-y; scrollbar-width:none; }
+        .rows::-webkit-scrollbar { display:none; }
+        .rows.more { -webkit-mask-image:linear-gradient(#000 calc(100% - 22px), transparent); mask-image:linear-gradient(#000 calc(100% - 22px), transparent); }
+        .rows.more.end { -webkit-mask-image:none; mask-image:none; }
+        .r { flex:0 0 auto; }
         @container (max-width: 230px) { .r { grid-template-columns:22px minmax(0,1fr) auto; gap:8px; } .r ha-icon { --mdc-icon-size:20px; } .ch { display:none; } .v { font-size:14px; } .s { font-size:11px; } }
         .r { display:grid; grid-template-columns:30px minmax(0,1fr) auto; align-items:center; gap:10px; cursor:default; }
         .r[data-hash] { cursor:pointer; }
@@ -2826,9 +2830,11 @@ customElements.whenDefined('bayside-today').then(() => {
         </div>`).join('')}</div></div>`;
       requestAnimationFrame(() => {
         const box = this.shadowRoot.querySelector('.rows'); if (!box) return;
-        const lim = box.getBoundingClientRect().bottom + 0.5;
-        [...box.children].forEach((k) => { if (k.getBoundingClientRect().bottom > lim) k.style.display = 'none'; });
-        box.style.justifyContent = 'space-evenly';
+        // Everything fits: spread the rows out. Too many for the square: scroll, with a fade showing there's more below.
+        if (box.scrollHeight <= box.clientHeight + 1) { box.style.justifyContent = 'space-evenly'; return; }
+        box.classList.add('more'); const top = this._scrollTop || 0; box.scrollTop = top;
+        const edge = () => { this._scrollTop = box.scrollTop; box.classList.toggle('end', box.scrollTop + box.clientHeight >= box.scrollHeight - 2); };
+        box.addEventListener('scroll', edge, { passive: true }); edge();
       });
     }
     getCardSize() { return 4; }
