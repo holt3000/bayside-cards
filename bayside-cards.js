@@ -4075,7 +4075,28 @@ class BaysideAway extends HTMLElement {
       .hm span { display:flex; align-items:center; gap:8px; cursor:pointer; }
       .hm i { width:30px; height:30px; background:${P.surf} center/cover no-repeat; box-shadow:2px 2px 0 ${P.sh}; }
       .hm b { font-size:14px; font-weight:800; } .hm small { font-size:11.5px; font-weight:600; color:${P.muted}; }
-    </style><div class="grid">${homeRow}${cards.join('')}</div>`;
+      .map { grid-column:1 / -1; height:var(--bay-map-h, 46vh); min-height:300px; box-shadow:6px 6px 0 ${P.sh}; margin:0 4px 6px 0; background:${P.tile}; overflow:hidden; }
+      .map > * { display:block; height:100%; --ha-card-border-radius:0; --ha-card-box-shadow:none; --ha-card-border-width:0; }
+    </style><div class="grid">${c.map ? '<div class="map"></div>' : ''}${homeRow}${cards.join('')}</div>`;
+    if (c.map) this._mountMap();
+  }
+  // the map is a regular HA map card, kept alive between re-renders and sized by this card
+  async _mountMap() {
+    const box = this.shadowRoot.querySelector('.map'); if (!box) return;
+    if (!this._map) {
+      if (this._mapLoading) return; this._mapLoading = true;
+      const helpers = await window.loadCardHelpers();
+      this._map = helpers.createCardElement(Object.assign({ type: 'map', theme_mode: 'auto' }, this._c.map));
+      this._mapLoading = false;
+    }
+    this._map.hass = this._h;
+    const b = this.shadowRoot.querySelector('.map'); if (b && this._map.parentNode !== b) b.appendChild(this._map);
+    if (!this._mapStyled) {
+      this._mapStyled = true;
+      const fix = () => { const r = this._map.shadowRoot; if (!r) return setTimeout(fix, 200);
+        const st = document.createElement('style'); st.textContent = 'ha-card, #root, ha-map { height:100% !important; padding-bottom:0 !important; border-radius:0 !important; }'; r.appendChild(st); };
+      fix();
+    }
   }
   getCardSize() { return 6; }
 }
