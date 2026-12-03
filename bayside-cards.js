@@ -4000,82 +4000,64 @@ class BaysideAway extends HTMLElement {
   _render() {
     if (!this._h) return; const h = this._h; const c = this._c;
     const P = (h.states['input_boolean.halloween_theme'] || {}).state === 'on' ? APAL.halloween : (h.states['binary_sensor.dashboard_night'] || {}).state === 'on' ? APAL.night : APAL.day;
-    const home = this._st('zone.home'); const hp = home && [home.attributes.latitude, home.attributes.longitude];
-    const dist = (s) => (s && hp && s.attributes.latitude != null ? miles(hp, [s.attributes.latitude, s.attributes.longitude]) : null);
-    const fmtMi = (d) => (d == null ? null : d < 0.2 ? 'At home' : `${d < 10 ? d.toFixed(1) : Math.round(d)} mi`);
-    const maps = (s) => (s && s.attributes.latitude != null ? `https://maps.apple.com/?ll=${s.attributes.latitude},${s.attributes.longitude}&q=${encodeURIComponent((s.attributes.friendly_name || '').split(' ')[0])}` : null);
+    const maps = (s) => (s && s.attributes.latitude != null ? `https://maps.apple.com/?ll=${s.attributes.latitude},${s.attributes.longitude}` : null);
+    const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(' ', '').toLowerCase();
     const car = c.car && this._st(c.car.tracker);
-    const people = c.people.map((p) => ({ p, s: this._st(p.person) })).filter((x) => x.s).sort((a, b) => (a.s.state === 'home') - (b.s.state === 'home'));
-    const chip = (ic, lab, val, cls) => (val == null ? '' : `<div class="ch ${cls || ''}"><ha-icon icon="${ic}"></ha-icon><div><small>${aesc(lab)}</small><b>${aesc(val)}</b></div></div>`);
-    const cards = people.map(({ p, s }) => {
-      const home0 = s.state === 'home'; const name = p.name || String(s.attributes.friendly_name || '').split(' ')[0];
-      const ph = p.phone || ''; const act = this._v(`${ph}_activity`); const a = ACT[act] || null;
-      const geo = this._v(`${ph}_geocoded_location`); const place = geo ? geo.split('\n').slice(0, 2).join(', ').replace(/, United States$/, '').replace(/ \d{5}(-\d{4})?$/, '') : null;
+    const all = c.people.map((p) => ({ p, s: this._st(p.person) })).filter((x) => x.s);
+    const away = all.filter((x) => x.s.state !== 'home'); const home = all.filter((x) => x.s.state === 'home');
+    const cell = (ic, lab, val, cls) => `<div class="c ${cls || ''}"><small><ha-icon icon="${ic}"></ha-icon>${aesc(lab)}</small><b>${aesc(val == null ? '—' : val)}</b></div>`;
+    const card = (o) => `<div class="pc"><div class="hd" data-more="${aesc(o.more)}">
+        <div class="av ${o.pic ? '' : 'ic'}" style="${o.pic ? `background-image:url('${aesc(o.pic)}')` : ''}">${o.pic ? '' : `<ha-icon icon="${o.icon}"></ha-icon>`}</div>
+        <div class="nm"><b>${aesc(o.name)}</b><span class="st">${o.sicon ? `<ha-icon icon="${o.sicon}"></ha-icon>` : ''}${aesc(o.status)}</span><span class="sb">${aesc(o.sub || '')}</span></div>
+        ${o.link ? `<a class="go" href="${aesc(o.link)}" target="_blank" rel="noopener" aria-label="Open in Maps"><ha-icon icon="mdi:directions"></ha-icon></a>` : ''}
+      </div><div class="cells">${o.cells.join('')}</div></div>`;
+    const cards = away.map(({ p, s }) => {
+      const name = p.name || String(s.attributes.friendly_name || '').split(' ')[0]; const ph = p.phone || '';
+      const act = this._v(`${ph}_activity`); const a = act && act !== 'Stationary' ? ACT[act] : null;
+      const geo = this._v(`${ph}_geocoded_location`);
+      const town = geo ? (geo.split('\n').find((l) => !/^\d/.test(l)) || '').replace(/ [A-Z]{2} \d{5}(-\d{4})?$/, '').trim() : '';
+      const zone = this._where(s); const place = zone !== 'Away' ? zone : town || 'Away';
       const bat = this._v(`${ph}_battery_level`); const bst = this._v(`${ph}_battery_state`); const ssid = this._v(`${ph}_ssid`); const ct = this._v(`${ph}_connection_type`); const audio = this._v(`${ph}_audio_output`);
       const inCar = car && car.state !== 'home' && ((ssid && /hyundai|santa ?fe/i.test(ssid)) || audio === 'CarPlay');
-      const d = dist(s);
-      const status = home0 ? 'Home' : (a && act !== 'Stationary' ? a[0] : this._where(s));
-      const sub = home0 ? `for ${since(s.last_changed)}` : [this._where(s) !== status && this._where(s) !== 'Away' ? this._where(s) : null, place && !/^\d/.test(place) ? place : place, `left ${since(s.last_changed)} ago`].filter(Boolean).filter((x, i, l) => l.indexOf(x) === i).join(' · ');
-      const link = maps(s);
-      return `<div class="pc ${home0 ? 'home' : 'away'}">
-        <div class="hd" data-more="${aesc(p.person)}">
-          <div class="av" style="${s.attributes.entity_picture ? `background-image:url('${aesc(s.attributes.entity_picture)}')` : ''}">${s.attributes.entity_picture ? '' : aesc(name[0] || '?')}<i class="${home0 ? 'h' : ''}"></i></div>
-          <div class="nm"><b>${aesc(name)}</b><span class="st">${a && !home0 ? `<ha-icon icon="${a[1]}"></ha-icon>` : ''}${aesc(status)}</span><span class="sb">${aesc(sub)}</span></div>
-          ${link && !home0 ? `<a class="go" href="${aesc(link)}" target="_blank" rel="noopener" aria-label="Open in Maps"><ha-icon icon="mdi:directions"></ha-icon></a>` : ''}
-        </div>
-        ${home0 ? '' : `<div class="chs">
-          ${chip('mdi:map-marker-distance', 'From home', fmtMi(d))}
-          ${chip(bst === 'Charging' ? 'mdi:battery-charging' : 'mdi:battery', 'Phone', bat != null ? `${bat}%${bst === 'Charging' ? ' ⚡' : ''}` : null, bat != null && Number(bat) <= 20 ? 'bad' : '')}
-          ${chip(inCar ? 'mdi:car-connected' : ct === 'Wi-Fi' ? 'mdi:wifi' : 'mdi:signal-cellular-3', inCar ? 'With' : 'On', inCar ? (c.car.name || 'the car') : ct === 'Wi-Fi' && ssid ? ssid : ct)}
-          ${chip('mdi:shoe-print', 'Steps today', this._v(`${ph}_steps`) != null ? Number(this._v(`${ph}_steps`)).toLocaleString() : null)}
-        </div>`}
-      </div>`;
-    }).join('');
-    let carHtml = '';
+      return card({ more: p.person, pic: s.attributes.entity_picture, icon: 'mdi:account', name, status: a ? `${a[0]} · ${place}` : place, sicon: a ? a[1] : 'mdi:map-marker',
+        sub: `Left home at ${clock(s.last_changed)}`, link: maps(s), cells: [
+          cell(bst === 'Charging' ? 'mdi:battery-charging' : 'mdi:battery', 'Phone', bat != null ? `${bat}%` : null, bat != null && Number(bat) <= 20 ? 'bad' : ''),
+          cell(inCar ? 'mdi:car-connected' : ct === 'Wi-Fi' ? 'mdi:wifi' : 'mdi:signal-cellular-3', 'Connected', inCar ? (c.car.name || 'Car') : ct === 'Wi-Fi' && ssid ? ssid : ct),
+          cell('mdi:clock-outline', 'Out for', since(s.last_changed))] });
+    });
     if (c.car && car) {
       const fuel = this._v(c.car.fuel); const rng = this._v(c.car.range); const upd = this._v(c.car.updated);
-      const tires = (c.car.tires || []).map((t) => Number(this._v(t))).filter((x) => !isNaN(x) && x > 0);
-      const away0 = car.state !== 'home'; const d = dist(car); const link = maps(car);
-      const lo = tires.length ? Math.min(...tires) : null;
-      carHtml = `<div class="pc car ${away0 ? 'away' : 'home'}">
-        <div class="hd" data-more="${aesc(c.car.tracker)}">
-          <div class="av ic"><ha-icon icon="mdi:car-side"></ha-icon><i class="${away0 ? '' : 'h'}"></i></div>
-          <div class="nm"><b>${aesc(c.car.name || 'Car')}</b><span class="st">${aesc(this._where(car))}</span><span class="sb">${away0 && d != null ? aesc(fmtMi(d) + ' from home · ') : ''}${upd ? `updated ${aesc(since(upd))} ago` : ''}</span></div>
-          ${link && away0 ? `<a class="go" href="${aesc(link)}" target="_blank" rel="noopener" aria-label="Open in Maps"><ha-icon icon="mdi:directions"></ha-icon></a>` : ''}
-        </div>
-        <div class="fuel"><div class="fl"><span><ha-icon icon="mdi:gas-station"></ha-icon>Gas</span><b>${fuel != null ? Math.round(fuel) + '%' : '—'}</b><span class="rg">${rng != null ? Math.round(rng) + ' mi range' : ''}</span></div>
-          <div class="bar ${fuel != null && fuel < 20 ? 'low' : ''}"><i style="width:${fuel != null ? Math.max(2, Math.min(100, fuel)) : 0}%"></i></div></div>
-        ${tires.length ? `<div class="chs">${chip('mdi:car-tire-alert', 'Tires', `${lo}–${Math.max(...tires)} psi`, lo < 28 ? 'bad' : '')}${chip('mdi:counter', 'Odometer', this._v(c.car.odometer) != null ? Math.round(this._v(c.car.odometer)).toLocaleString() + ' mi' : null)}</div>` : ''}
-      </div>`;
+      const tires = (c.car.tires || []).map((t) => Number(this._v(t))).filter((x) => !isNaN(x) && x > 0); const lo = tires.length ? Math.min(...tires) : null;
+      const awayC = car.state !== 'home';
+      cards.push(card({ more: c.car.tracker, icon: 'mdi:car-side', name: c.car.name || 'Car', status: this._where(car), sicon: awayC ? 'mdi:map-marker' : 'mdi:home',
+        sub: upd ? `Updated ${since(upd)} ago` : '', link: awayC ? maps(car) : null, cells: [
+          cell('mdi:gas-station', 'Gas', fuel != null ? `${Math.round(fuel)}%` : null, fuel != null && fuel < 20 ? 'bad' : ''),
+          cell('mdi:map-marker-distance', 'Range', rng != null ? `${Math.round(rng)} mi` : null),
+          cell('mdi:car-tire-alert', 'Tires', lo != null ? `${lo}–${Math.max(...tires)} psi` : null, lo != null && lo < 28 ? 'bad' : '')] }));
     }
+    const homeRow = home.length ? `<div class="hm">${home.map(({ p, s }) => `<span data-more="${aesc(p.person)}"><i style="${s.attributes.entity_picture ? `background-image:url('${aesc(s.attributes.entity_picture)}')` : ''}"></i><b>${aesc(p.name || String(s.attributes.friendly_name || '').split(' ')[0])}</b> is home</span>`).join('')}</div>` : '';
     this.shadowRoot.innerHTML = `<style>
-      :host { display:block; padding:2px 6px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); color:${P.text}; container-type:inline-size; }
+      :host { display:block; padding:2px 8px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); color:${P.text}; container-type:inline-size; }
       * { box-sizing:border-box; }
       .grid { display:grid; grid-template-columns:1fr; gap:12px; }
       @container (min-width: 640px) { .grid { grid-template-columns:1fr 1fr; } }
-      .pc { background:${P.tile}; padding:12px; display:flex; flex-direction:column; gap:10px; }
-      .pc.away { border-left:4px solid ${P.gold}; }
-      .hd { display:flex; align-items:center; gap:12px; cursor:pointer; }
-      .av { position:relative; width:52px; height:52px; flex:0 0 auto; background:${P.surf} center/cover no-repeat; display:flex; align-items:center; justify-content:center; font-size:22px; font-weight:800; box-shadow:3px 3px 0 ${P.sh}; --mdc-icon-size:30px; }
-      .av i { position:absolute; right:-4px; bottom:-4px; width:14px; height:14px; border-radius:50%; background:${P.gold}; border:2px solid ${P.tile}; }
-      .av i.h { background:#5f8f4a; }
-      .nm { min-width:0; flex:1; display:flex; flex-direction:column; }
-      .nm b { font-size:18px; font-weight:800; line-height:1.15; }
-      .st { font-size:14px; font-weight:800; display:flex; align-items:center; gap:5px; --mdc-icon-size:17px; margin-top:1px; }
-      .away .st { color:${P.gold}; }
-      .sb { font-size:12px; font-weight:600; color:${P.muted}; margin-top:2px; }
-      .go { width:42px; height:42px; flex:0 0 auto; display:flex; align-items:center; justify-content:center; background:${P.surf}; color:${P.text}; --mdc-icon-size:22px; text-decoration:none; }
-      .chs { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:6px; }
-      .ch { background:${P.surf}; padding:8px 9px; display:flex; align-items:center; gap:8px; min-width:0; --mdc-icon-size:18px; }
-      .ch ha-icon { color:${P.muted}; flex:0 0 auto; }
-      .ch div { min-width:0; } .ch small { display:block; font-size:9.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:${P.muted}; }
-      .ch b { display:block; font-size:14px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .ch.bad b, .ch.bad ha-icon { color:${P.red}; }
-      .fuel { background:${P.surf}; padding:9px 10px 10px; }
-      .fl { display:flex; align-items:baseline; gap:8px; } .fl span { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:800; color:${P.muted}; text-transform:uppercase; letter-spacing:.06em; --mdc-icon-size:17px; }
-      .fl b { font-size:20px; font-weight:800; } .fl .rg { margin-left:auto; text-transform:none; letter-spacing:0; font-weight:700; }
-      .bar { margin-top:7px; height:9px; background:${P.tile}; } .bar i { display:block; height:100%; background:${P.gold}; } .bar.low i { background:${P.red}; }
-    </style><div class="grid">${cards}${carHtml}</div>`;
+      .pc { background:${P.tile}; padding:12px; display:grid; grid-template-rows:auto auto; gap:12px; }
+      .hd { display:grid; grid-template-columns:48px minmax(0,1fr) 40px; align-items:center; gap:12px; cursor:pointer; min-height:48px; }
+      .av { width:48px; height:48px; background:${P.surf} center/cover no-repeat; display:flex; align-items:center; justify-content:center; box-shadow:3px 3px 0 ${P.sh}; --mdc-icon-size:28px; }
+      .nm { min-width:0; display:flex; flex-direction:column; gap:1px; }
+      .nm b { font-size:17px; font-weight:800; line-height:1.2; }
+      .st { font-size:13px; font-weight:800; color:${P.gold}; display:flex; align-items:center; gap:4px; --mdc-icon-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .sb { font-size:11.5px; font-weight:600; color:${P.muted}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .go { width:40px; height:40px; display:flex; align-items:center; justify-content:center; background:${P.surf}; color:${P.text}; --mdc-icon-size:21px; text-decoration:none; }
+      .cells { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:6px; }
+      .c { background:${P.surf}; padding:8px 10px 9px; min-width:0; }
+      .c small { display:flex; align-items:center; gap:4px; font-size:9.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:${P.muted}; --mdc-icon-size:13px; white-space:nowrap; }
+      .c b { display:block; margin-top:3px; font-size:15px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .c.bad b, .c.bad small { color:${P.red}; }
+      .hm { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:8px; }
+      .hm span { display:flex; align-items:center; gap:8px; background:${P.tile}; padding:6px 12px 6px 6px; font-size:13px; font-weight:600; color:${P.muted}; cursor:pointer; }
+      .hm b { color:${P.text}; font-weight:800; } .hm i { width:26px; height:26px; background:${P.surf} center/cover no-repeat; }
+    </style><div class="grid">${cards.join('')}${homeRow}</div>`;
   }
   getCardSize() { return 6; }
 }
