@@ -4056,7 +4056,7 @@ class BaysideAway extends HTMLElement {
       :host { display:block; padding:2px 8px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); color:${P.text}; container-type:inline-size; }
       * { box-sizing:border-box; }
       .grid { display:grid; grid-template-columns:1fr; gap:12px; }
-      @container (min-width: 640px) { .grid { grid-template-columns:1fr 1fr; } .map { height:56vh; min-height:380px; max-height:none; } }
+      @container (min-width: 640px) { .grid { grid-template-columns:1fr 1fr; } .grid > .map { height:56vh; min-height:380px; max-height:none; } }
       .pc { background:${P.tile}; padding:12px; display:grid; grid-template-rows:auto auto; gap:12px; }
       .hd { display:grid; grid-template-columns:48px minmax(0,1fr) 40px; align-items:center; gap:12px; cursor:pointer; min-height:48px; }
       .av { width:48px; height:48px; background:${P.surf} center/cover no-repeat; display:flex; align-items:center; justify-content:center; box-shadow:3px 3px 0 ${P.sh}; --mdc-icon-size:28px; }
