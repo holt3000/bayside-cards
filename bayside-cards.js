@@ -5468,8 +5468,8 @@ window.customCards.push({ type: 'cast-watch-panel', name: 'Cast Watch Panel', de
         const grp = (s && s.attributes.group_members) || [];   // Hallway only — leave the kitchen/courtyard group first
         if (grp.length > 1) { await this._h.callService('media_player', 'unjoin', { entity_id: sp }); await new Promise((r) => setTimeout(r, 1200)); }
         if (this._vol() > this._c.max_volume) await this._h.callService('media_player', 'volume_set', { entity_id: sp, volume_level: this._c.start_volume });
-        await this._h.callService('media_player', 'shuffle_set', { entity_id: mp, shuffle: !!shuffle });
-        await this._h.callService('music_assistant', 'play_media', { entity_id: mp, media_id: ids, enqueue: 'replace' });
+        // shuffle rides along with the play request (Music Assistant, HA 2026.12) instead of a separate shuffle_set first
+        await this._h.callService('music_assistant', 'play_media', { entity_id: mp, media_id: ids, enqueue: 'replace', shuffle: !!shuffle });
       } catch (e) { this._musicErr = 'Could not start: ' + ((e && e.message) || e); }
       this._playing = false; this._key = null; this._render();
     }
