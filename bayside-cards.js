@@ -3943,10 +3943,15 @@ class BaysideSegments extends HTMLElement {
   async _setArea(cfgId) {
     // Put a new scene in the light's area so it shows up with the room
     const h = this._h; const reg = h.entities || {}; const pe = reg[this._c.entity] || {};
-    const area = pe.area_id || ((h.devices || {})[pe.device_id] || {}).area_id; if (!area) return;
+    const area = pe.area_id || ((h.devices || {})[pe.device_id] || {}).area_id;
     for (let i = 0; i < 20; i++) {
       const st = Object.values(this._h.states).find((s) => s.entity_id.startsWith('scene.') && s.attributes.id === cfgId);
-      if (st) { try { await this._h.callWS({ type: 'config/entity_registry/update', entity_id: st.entity_id, area_id: area }); } catch (e) { /* fine */ } return; }
+      if (st) {
+        if (area) try { await this._h.callWS({ type: 'config/entity_registry/update', entity_id: st.entity_id, area_id: area }); } catch (e) { /* fine */ }
+        // Same voice assistants as the light itself (e.g. Google Assistant), so "turn on <scene>" works
+        try { const ex = await this._h.callWS({ type: 'homeassistant/expose_entity/list' }); const mine = (ex.exposed_entities || {})[this._c.entity] || {};
+          const to = Object.keys(mine).filter((k) => mine[k]); if (to.length) await this._h.callWS({ type: 'homeassistant/expose_entity', assistants: to, entity_ids: [st.entity_id], should_expose: true }); } catch (e) { /* fine */ }
+        return; }
       await new Promise((r) => setTimeout(r, 500));
     }
   }
