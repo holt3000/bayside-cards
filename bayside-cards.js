@@ -3862,6 +3862,114 @@ class BaysideDrives extends HTMLElement {
 if (!customElements.get('bayside-drives')) customElements.define('bayside-drives', BaysideDrives);
 }
 
+// ════════════════════════════════════════ Gradient light segments (bayside-segments)
+{
+// A Hue gradient light (Festavia, Play gradient lightstrip…) shown as its sections: tap a section (or "All") and
+// pick a colour, or tap a preset look. Also on/off and brightness for the whole light.
+// Config: entity, segments: [light entities, in order], presets: [{ name, icon, colors: ['#ff0000' | 'k2400', …], brightness }],
+// palette (optional list of colours), step (brightness step %, default 10)
+const SPAL = {
+  day: { surf: '#ffffff', tile: '#e4e1d9', text: '#1e1e1e', muted: '#5d5a54', gold: '#c08f22', sh: '#1e1e1e' },
+  night: { surf: '#3b3d43', tile: '#45484f', text: '#f3efe7', muted: '#bab6ae', gold: '#e8b84f', sh: '#151618' },
+  halloween: { surf: '#2d2436', tile: '#3a2f45', text: '#f7eee2', muted: '#c4b3cf', gold: '#8cff32', sh: '#0c0910' },
+};
+const SEG_PALETTE = [['k2400', 'Warm'], ['k4000', 'White'], ['#ff1414', 'Red'], ['#ff5a00', 'Orange'], ['#ff8c00', 'Amber'], ['#ffbe3c', 'Gold'], ['#00c828', 'Green'], ['#00b4a0', 'Teal'], ['#1e3cff', 'Blue'], ['#8c00ff', 'Purple'], ['#ff2878', 'Pink']];
+const kToRgb = (k) => { const t = k / 100; let r; let g; let b;
+  if (t <= 66) { r = 255; g = 99.47 * Math.log(t) - 161.12; b = t <= 19 ? 0 : 138.52 * Math.log(t - 10) - 305.04; } else { r = 329.7 * Math.pow(t - 60, -0.1332); g = 288.12 * Math.pow(t - 60, -0.0755); b = 255; }
+  return [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v)))); };
+const specCss = (s) => { if (/^k\d+/.test(s)) { const c = kToRgb(parseInt(s.slice(1), 10)); return `rgb(${c.join(',')})`; } return s; };
+const specData = (s) => (/^k\d+/.test(s) ? { color_temp_kelvin: parseInt(s.slice(1), 10) } : { rgb_color: [1, 3, 5].map((i) => parseInt(s.substr(i, 2), 16)) });
+const sesc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+class BaysideSegments extends HTMLElement {
+  setConfig(c) {
+    this._c = Object.assign({ segments: [], presets: [], step: 10 }, c || {}); this._key = null; if (this._sel == null) this._sel = 'all';
+    if (!this.shadowRoot) { this.attachShadow({ mode: 'open' }); this.shadowRoot.addEventListener('click', (e) => this._click(e)); }
+  }
+  set hass(h) {
+    this._h = h; const ids = [this._c.entity, ...this._c.segments];
+    const k = ids.map((id) => { const s = h.states[id]; return s ? s.state + JSON.stringify([s.attributes.rgb_color, s.attributes.brightness]) : ''; }).join('|')
+      + (h.states['binary_sensor.dashboard_night'] || {}).state + (h.states['input_boolean.halloween_theme'] || {}).state;
+    if (k !== this._key) { this._key = k; this._render(); }
+  }
+  _call(ent, data) { return this._h.callService('light', 'turn_on', Object.assign({ entity_id: ent }, data)); }
+  async _apply(colors, bri) {
+    const p = this._h.states[this._c.entity]; const d = {};
+    if (bri != null) d.brightness_pct = bri;
+    if (p && (p.attributes.effect_list || []).length) d.effect = 'off';
+    await this._call(this._c.entity, d);
+    this._c.segments.forEach((seg, i) => { const col = colors[i % colors.length]; if (col) this._call(seg, Object.assign(specData(col), bri != null ? { brightness_pct: bri } : {})); });
+  }
+  _click(e) {
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    this.dispatchEvent(new CustomEvent('haptic', { bubbles: true, composed: true, detail: 'light' }));
+    const a = b.dataset.a; const p = this._h.states[this._c.entity]; const on = p && p.state === 'on';
+    if (a === 'sel') { this._sel = b.dataset.i === 'all' ? 'all' : Number(b.dataset.i); this._key = null; this._render(); return; }
+    if (a === 'pow') { this._h.callService('light', on ? 'turn_off' : 'turn_on', { entity_id: this._c.entity }); return; }
+    if (a === 'dn' || a === 'up') { const cur = on ? Math.round((p.attributes.brightness || 0) / 2.55) : 0; const v = Math.max(1, Math.min(100, cur + (a === 'up' ? 1 : -1) * this._c.step)); this._call(this._c.entity, { brightness_pct: v }); return; }
+    if (a === 'col') {
+      const col = b.dataset.c;
+      if (this._sel === 'all') this._apply([col]); else { if (!on) this._call(this._c.entity, {}); this._call(this._c.segments[this._sel], specData(col)); }
+      return;
+    }
+    if (a === 'pre') { const pr = this._c.presets[Number(b.dataset.i)]; if (pr) this._apply(pr.colors || [], pr.brightness); }
+  }
+  _render() {
+    if (!this._h) return; const h = this._h; const c = this._c;
+    const P = (h.states['input_boolean.halloween_theme'] || {}).state === 'on' ? SPAL.halloween : (h.states['binary_sensor.dashboard_night'] || {}).state === 'on' ? SPAL.night : SPAL.day;
+    const p = h.states[c.entity]; const on = p && p.state === 'on'; const bri = on ? Math.round((p.attributes.brightness || 0) / 2.55) : 0;
+    const segCol = (id) => { const s = h.states[id]; if (!s || s.state !== 'on') return null; const a = s.attributes;
+      if (a.rgb_color) return `rgb(${a.rgb_color.join(',')})`; if (a.color_temp_kelvin) return `rgb(${kToRgb(a.color_temp_kelvin).join(',')})`; return '#ffd9a0'; };
+    const segs = c.segments.map((id, i) => { const col = segCol(id);
+      return `<button class="sg ${this._sel === i ? 'sel' : ''} ${col ? '' : 'off'}" data-a="sel" data-i="${i}" style="${col ? `--c:${col}` : ''}"><span>${i + 1}</span></button>`; }).join('');
+    const pal = (c.palette || SEG_PALETTE).map((x) => { const v = Array.isArray(x) ? x[0] : x; const n = Array.isArray(x) ? x[1] : x;
+      return `<button class="pc" data-a="col" data-c="${sesc(v)}" style="--c:${specCss(v)}" title="${sesc(n)}" aria-label="${sesc(n)}"></button>`; }).join('');
+    const pres = c.presets.map((pr, i) => { const cols = (pr.colors || []).map(specCss);
+      const grad = cols.length > 1 ? `linear-gradient(90deg, ${cols.map((x, j) => `${x} ${Math.round(j / cols.length * 100)}% ${Math.round((j + 1) / cols.length * 100)}%`).join(', ')})` : cols[0] || P.surf;
+      return `<button class="pr" data-a="pre" data-i="${i}"><i style="background:${grad}"></i><span>${pr.icon ? `<ha-icon icon="${sesc(pr.icon)}"></ha-icon>` : ''}${sesc(pr.name)}</span></button>`; }).join('');
+    this.shadowRoot.innerHTML = `<style>
+      :host { display:block; padding:2px 6px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); color:${P.text}; container-type:inline-size; }
+      * { box-sizing:border-box; } button { font:inherit; border:none; cursor:pointer; padding:0; color:inherit; background:none; -webkit-tap-highlight-color:transparent; }
+      .box { background:${P.tile}; padding:12px; display:flex; flex-direction:column; gap:12px; }
+      .top { display:flex; align-items:center; gap:8px; }
+      .pw { height:40px; padding:0 14px; display:flex; align-items:center; gap:8px; font-size:13.5px; font-weight:800; background:${P.surf}; --mdc-icon-size:20px; }
+      .pw.on { background:${P.gold}; color:#1e1e1e; box-shadow:3px 3px 0 ${P.sh}; transform:translate(-2px,-2px); }
+      .br { margin-left:auto; display:flex; align-items:center; background:${P.surf}; }
+      .br button { width:40px; height:40px; display:flex; align-items:center; justify-content:center; --mdc-icon-size:20px; }
+      .br b { min-width:48px; text-align:center; font-size:15px; font-weight:800; }
+      .row { display:flex; gap:6px; align-items:stretch; }
+      .all { flex:0 0 auto; padding:0 12px; font-size:12px; font-weight:800; letter-spacing:.06em; text-transform:uppercase; background:${P.surf}; border:2px solid transparent; }
+      .all.sel { border-color:${P.text}; }
+      .sg { flex:1 1 0; height:52px; background:var(--c, ${P.surf}); border:2px solid transparent; position:relative; box-shadow:inset 0 0 0 1px rgba(0,0,0,.08); }
+      .sg.off { background:repeating-linear-gradient(45deg, ${P.surf}, ${P.surf} 6px, ${P.tile} 6px, ${P.tile} 12px); }
+      .sg span { position:absolute; left:6px; bottom:4px; font-size:10.5px; font-weight:800; color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.6); }
+      .sg.off span { color:${P.muted}; text-shadow:none; }
+      .sg.sel, .all.sel { border-color:${P.text}; transform:translate(-2px,-2px); box-shadow:3px 3px 0 ${P.sh}; }
+      .hint { font-size:11.5px; font-weight:700; color:${P.muted}; margin-top:-4px; }
+      .pal { display:grid; grid-template-columns:repeat(auto-fill, minmax(34px, 1fr)); gap:8px; }
+      .pc { aspect-ratio:1/1; border-radius:50%; background:var(--c); box-shadow:inset 0 0 0 2px rgba(0,0,0,.12); transition:transform .1s; }
+      .pc:active { transform:scale(.88); }
+      .pres { display:grid; grid-template-columns:repeat(auto-fill, minmax(130px, 1fr)); gap:8px; }
+      .pr { background:${P.surf}; text-align:left; display:flex; flex-direction:column; transition:transform .1s; }
+      .pr i { height:12px; display:block; }
+      .pr span { padding:8px 10px 9px; font-size:13px; font-weight:800; display:flex; align-items:center; gap:6px; --mdc-icon-size:16px; }
+      .pr:active { transform:translate(2px,2px); }
+      .sub { font-size:10.5px; font-weight:800; letter-spacing:.09em; text-transform:uppercase; color:${P.muted}; margin-bottom:-4px; }
+    </style><div class="box">
+      <div class="top">
+        <button class="pw ${on ? 'on' : ''}" data-a="pow"><ha-icon icon="mdi:power"></ha-icon>${on ? 'On' : 'Off'}</button>
+        <div class="br"><button data-a="dn" aria-label="Dimmer"><ha-icon icon="mdi:minus"></ha-icon></button><b>${on ? bri + '%' : '—'}</b><button data-a="up" aria-label="Brighter"><ha-icon icon="mdi:plus"></ha-icon></button></div>
+      </div>
+      <div class="row"><button class="all ${this._sel === 'all' ? 'sel' : ''}" data-a="sel" data-i="all">All</button>${segs}</div>
+      <div class="hint">${this._sel === 'all' ? 'Pick a colour for the whole light, or tap a section to colour it on its own' : `Colour for section ${this._sel + 1}`}</div>
+      <div class="pal">${pal}</div>
+      ${pres ? `<div class="sub">Looks</div><div class="pres">${pres}</div>` : ''}
+    </div>`;
+  }
+  getCardSize() { return 5; }
+}
+if (!customElements.get('bayside-segments')) customElements.define('bayside-segments', BaysideSegments);
+}
+
 // ════════════════════════════════════════ Cast dashboard extras: Halloween palette, clock, calendar and recipe touches (cast-clock)
 {
 // Seasonal palette override for the cast panels (music, recipes, weather).
