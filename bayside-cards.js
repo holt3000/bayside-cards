@@ -4010,7 +4010,7 @@ class BaysideAway extends HTMLElement {
     const cards = people.map(({ p, s }) => {
       const home0 = s.state === 'home'; const name = p.name || String(s.attributes.friendly_name || '').split(' ')[0];
       const ph = p.phone || ''; const act = this._v(`${ph}_activity`); const a = ACT[act] || null;
-      const geo = this._v(`${ph}_geocoded_location`); const place = geo ? geo.split('\n').slice(0, 2).join(', ').replace(/ \d{5}$/, '').replace(/, United States$/, '') : null;
+      const geo = this._v(`${ph}_geocoded_location`); const place = geo ? geo.split('\n').slice(0, 2).join(', ').replace(/, United States$/, '').replace(/ \d{5}(-\d{4})?$/, '') : null;
       const bat = this._v(`${ph}_battery_level`); const bst = this._v(`${ph}_battery_state`); const ssid = this._v(`${ph}_ssid`); const ct = this._v(`${ph}_connection_type`); const audio = this._v(`${ph}_audio_output`);
       const inCar = car && car.state !== 'home' && ((ssid && /hyundai|santa ?fe/i.test(ssid)) || audio === 'CarPlay');
       const d = dist(s);
