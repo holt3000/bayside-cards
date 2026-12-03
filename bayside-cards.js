@@ -3868,6 +3868,8 @@ if (!customElements.get('bayside-drives')) customElements.define('bayside-drives
 // pick a colour, or tap a preset look. Also on/off and brightness for the whole light.
 // Config: entity, segments: [light entities, in order], presets: [{ name, icon, colors: ['#ff0000' | 'k2400', …], brightness }],
 // palette (optional list of colours), step (brightness step %, default 10)
+// "Save current" stores whatever the light is showing now (set here, in the Hue app or anywhere) as a new look; hold a look
+// to update it with the current colours, rename or delete it. Looks are written back into this dashboard's config.
 const SPAL = {
   day: { surf: '#ffffff', tile: '#e4e1d9', text: '#1e1e1e', muted: '#5d5a54', gold: '#c08f22', sh: '#1e1e1e' },
   night: { surf: '#3b3d43', tile: '#45484f', text: '#f3efe7', muted: '#bab6ae', gold: '#e8b84f', sh: '#151618' },
@@ -3883,13 +3885,63 @@ const sesc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&':
 class BaysideSegments extends HTMLElement {
   setConfig(c) {
     this._c = Object.assign({ segments: [], presets: [], step: 10 }, c || {}); this._key = null; if (this._sel == null) this._sel = 'all';
-    if (!this.shadowRoot) { this.attachShadow({ mode: 'open' }); this.shadowRoot.addEventListener('click', (e) => this._click(e)); }
+    if (!this.shadowRoot) {
+      this.attachShadow({ mode: 'open' }); const r = this.shadowRoot;
+      r.addEventListener('click', (e) => this._click(e));
+      r.addEventListener('pointerdown', (e) => { const b = e.target.closest('[data-a="pre"]'); if (!b) return; clearTimeout(this._lpT);
+        this._lpT = setTimeout(() => { this._lp = Date.now(); this.dispatchEvent(new CustomEvent('haptic', { bubbles: true, composed: true, detail: 'medium' })); this._open('edit', Number(b.dataset.i)); }, 550); });
+      ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => r.addEventListener(t, () => clearTimeout(this._lpT)));
+      r.addEventListener('pointermove', (e) => { if (Math.abs(e.movementX) + Math.abs(e.movementY) > 6) clearTimeout(this._lpT); });
+      r.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-a="pre"]')) e.preventDefault(); });
+      r.addEventListener('input', (e) => { if (e.target.name === 'nm') this._name = e.target.value; });
+      r.addEventListener('keydown', (e) => { if (e.target.name === 'nm' && e.key === 'Enter') { e.preventDefault(); this._save(); } });
+    }
+  }
+  // Current look as preset colours: one per section, warm whites kept as kelvin
+  _capture() {
+    const h = this._h; const hex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+    const colors = this._c.segments.map((id) => { const s = h.states[id]; const a = (s && s.attributes) || {};
+      if (!s || s.state !== 'on') return 'k2400';
+      if (a.color_mode === 'color_temp' && a.color_temp_kelvin) return 'k' + a.color_temp_kelvin;
+      return a.rgb_color ? hex(a.rgb_color) : 'k2400'; });
+    const p = h.states[this._c.entity]; const bri = p && p.state === 'on' ? Math.max(1, Math.round((p.attributes.brightness || 0) / 2.55)) : 100;
+    return { colors, brightness: bri };
+  }
+  _open(kind, i) {
+    this._mode = { kind, i, cap: this._capture() }; this._err = '';
+    this._name = kind === 'edit' ? (this._c.presets[i] || {}).name || '' : '';
+    this._render(); const f = this.shadowRoot.querySelector('input[name=nm]'); if (f && kind === 'new') setTimeout(() => f.focus(), 50);
+  }
+  _close() { this._mode = null; this._err = ''; this._key = null; this._render(); }
+  // Write the looks back into the dashboard config (through the open dashboard when possible, so it doesn't show a reload toast)
+  async _persist(presets) {
+    const deep = (root, sel, d = 0) => { if (!root || d > 12) return null; const f = root.querySelector && root.querySelector(sel); if (f) return f;
+      for (const n of (root.querySelectorAll ? root.querySelectorAll('*') : [])) if (n.shadowRoot) { const g = deep(n.shadowRoot, sel, d + 1); if (g) return g; } return null; };
+    const panel = deep(document, 'ha-panel-lovelace'); const lv = panel && panel.lovelace;
+    const seg = location.pathname.split('/')[1]; const urlPath = lv ? lv.urlPath : (seg === 'lovelace' ? null : seg);
+    const cfg = JSON.parse(JSON.stringify(lv && lv.rawConfig ? lv.rawConfig : await this._h.callWS({ type: 'lovelace/config', url_path: urlPath })));
+    let hit = 0; const walk = (o) => { if (Array.isArray(o)) { o.forEach(walk); return; } if (!o || typeof o !== 'object') return;
+      if (o.type === 'custom:bayside-segments' && o.entity === this._c.entity) { o.presets = JSON.parse(JSON.stringify(presets)); hit++; return; }
+      Object.values(o).forEach(walk); };
+    walk(cfg); if (!hit) throw new Error("Couldn't find this card in the dashboard");
+    if (lv && typeof lv.saveConfig === 'function') await lv.saveConfig(cfg);
+    else await this._h.callWS({ type: 'lovelace/config/save', url_path: urlPath, config: cfg });
+  }
+  async _save(action) {
+    const m = this._mode; if (!m || this._busy) return; const list = JSON.parse(JSON.stringify(this._c.presets || []));
+    const name = (this._name || '').trim();
+    if (action === 'del') list.splice(m.i, 1);
+    else if (m.kind === 'edit') { const pr = list[m.i]; if (!pr) return; pr.name = name || pr.name; if (action === 'upd') { pr.colors = m.cap.colors; pr.brightness = m.cap.brightness; } }
+    else list.push({ name: name || `My look ${list.length + 1}`, icon: 'mdi:star-four-points-outline', colors: m.cap.colors, brightness: m.cap.brightness });
+    this._busy = true; this._err = ''; this._render();
+    try { await this._persist(list); this._c = Object.assign({}, this._c, { presets: list }); this._busy = false; this._close(); }
+    catch (e) { this._busy = false; this._err = (e && (e.message || e.code)) || 'Save failed'; if (/unauthori|admin/i.test(this._err)) this._err = 'Only an admin user can save looks'; this._render(); }
   }
   set hass(h) {
     this._h = h; const ids = [this._c.entity, ...this._c.segments];
     const k = ids.map((id) => { const s = h.states[id]; return s ? s.state + JSON.stringify([s.attributes.rgb_color, s.attributes.brightness]) : ''; }).join('|')
       + (h.states['binary_sensor.dashboard_night'] || {}).state + (h.states['input_boolean.halloween_theme'] || {}).state;
-    if (k !== this._key) { this._key = k; this._render(); }
+    if (k !== this._key && !this._mode) { this._key = k; this._render(); }
   }
   _call(ent, data) { return this._h.callService('light', 'turn_on', Object.assign({ entity_id: ent }, data)); }
   async _apply(colors, bri) {
@@ -3903,6 +3955,10 @@ class BaysideSegments extends HTMLElement {
     const b = e.target.closest('[data-a]'); if (!b) return;
     this.dispatchEvent(new CustomEvent('haptic', { bubbles: true, composed: true, detail: 'light' }));
     const a = b.dataset.a; const p = this._h.states[this._c.entity]; const on = p && p.state === 'on';
+    if (a === 'save') { this._open('new'); return; }
+    if (a === 'cancel') { this._close(); return; }
+    if (a === 'ok') { this._save(this._mode && this._mode.kind === 'edit' ? 'name' : null); return; }
+    if (a === 'upd' || a === 'del') { this._save(a); return; }
     if (a === 'sel') { this._sel = b.dataset.i === 'all' ? 'all' : Number(b.dataset.i); this._key = null; this._render(); return; }
     if (a === 'pow') { this._h.callService('light', on ? 'turn_off' : 'turn_on', { entity_id: this._c.entity }); return; }
     if (a === 'dn' || a === 'up') { const cur = on ? Math.round((p.attributes.brightness || 0) / 2.55) : 0; const v = Math.max(1, Math.min(100, cur + (a === 'up' ? 1 : -1) * this._c.step)); this._call(this._c.entity, { brightness_pct: v }); return; }
@@ -3911,7 +3967,7 @@ class BaysideSegments extends HTMLElement {
       if (this._sel === 'all') this._apply([col]); else { if (!on) this._call(this._c.entity, {}); this._call(this._c.segments[this._sel], specData(col)); }
       return;
     }
-    if (a === 'pre') { const pr = this._c.presets[Number(b.dataset.i)]; if (pr) this._apply(pr.colors || [], pr.brightness); }
+    if (a === 'pre') { if (this._lp && Date.now() - this._lp < 800) return; const pr = this._c.presets[Number(b.dataset.i)]; if (pr) this._apply(pr.colors || [], pr.brightness); }
   }
   _render() {
     if (!this._h) return; const h = this._h; const c = this._c;
@@ -3923,8 +3979,9 @@ class BaysideSegments extends HTMLElement {
       return `<button class="sg ${this._sel === i ? 'sel' : ''} ${col ? '' : 'off'}" data-a="sel" data-i="${i}" style="${col ? `--c:${col}` : ''}"><span>${i + 1}</span></button>`; }).join('');
     const pal = (c.palette || SEG_PALETTE).map((x) => { const v = Array.isArray(x) ? x[0] : x; const n = Array.isArray(x) ? x[1] : x;
       return `<button class="pc" data-a="col" data-c="${sesc(v)}" style="--c:${specCss(v)}" title="${sesc(n)}" aria-label="${sesc(n)}"></button>`; }).join('');
-    const pres = c.presets.map((pr, i) => { const cols = (pr.colors || []).map(specCss);
-      const grad = cols.length > 1 ? `linear-gradient(90deg, ${cols.map((x, j) => `${x} ${Math.round(j / cols.length * 100)}% ${Math.round((j + 1) / cols.length * 100)}%`).join(', ')})` : cols[0] || P.surf;
+    const gradOf = (list) => { const cols = (list || []).map(specCss);
+      return cols.length > 1 ? `linear-gradient(90deg, ${cols.map((x, j) => `${x} ${Math.round(j / cols.length * 100)}% ${Math.round((j + 1) / cols.length * 100)}%`).join(', ')})` : cols[0] || P.surf; };
+    const pres = c.presets.map((pr, i) => { const grad = gradOf(pr.colors);
       return `<button class="pr" data-a="pre" data-i="${i}"><i style="background:${grad}"></i><span>${pr.icon ? `<ha-icon icon="${sesc(pr.icon)}"></ha-icon>` : ''}${sesc(pr.name)}</span></button>`; }).join('');
     this.shadowRoot.innerHTML = `<style>
       :host { display:block; padding:2px 6px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); color:${P.text}; container-type:inline-size; }
@@ -3953,7 +4010,20 @@ class BaysideSegments extends HTMLElement {
       .pr i { height:12px; display:block; }
       .pr span { padding:8px 10px 9px; font-size:13px; font-weight:800; display:flex; align-items:center; gap:6px; --mdc-icon-size:16px; }
       .pr:active { transform:translate(2px,2px); }
-      .sub { font-size:10.5px; font-weight:800; letter-spacing:.09em; text-transform:uppercase; color:${P.muted}; margin-bottom:-4px; }
+      .sub { font-size:10.5px; font-weight:800; letter-spacing:.09em; text-transform:uppercase; color:${P.muted}; margin-bottom:-4px; display:flex; align-items:center; gap:8px; }
+      .sub .sv { margin-left:auto; display:flex; align-items:center; gap:5px; height:28px; padding:0 10px; background:${P.surf}; color:${P.text}; font-size:11px; letter-spacing:.06em; --mdc-icon-size:16px; }
+      .pr { -webkit-touch-callout:none; user-select:none; -webkit-user-select:none; }
+      .ed { background:${P.surf}; padding:12px; display:flex; flex-direction:column; gap:10px; box-shadow:4px 4px 0 ${P.sh}; }
+      .ed .t { font-size:14px; font-weight:800; }
+      .ed .pv { display:flex; flex-direction:column; gap:4px; font-size:11.5px; font-weight:700; color:${P.muted}; }
+      .ed .pv i { height:22px; display:block; }
+      .ed input { font:inherit; font-size:16px; font-weight:700; padding:10px 12px; border:2px solid ${P.text}; background:${P.tile}; color:${P.text}; outline:none; border-radius:0; width:100%; }
+      .ed .bt { display:flex; flex-wrap:wrap; gap:8px; }
+      .ed .bt button { height:38px; padding:0 14px; font-size:13px; font-weight:800; background:${P.tile}; display:flex; align-items:center; gap:6px; --mdc-icon-size:18px; }
+      .ed .bt .go { background:${P.gold}; color:#1e1e1e; box-shadow:3px 3px 0 ${P.sh}; }
+      .ed .bt .rm { margin-left:auto; color:#d04a3a; }
+      .ed .er { font-size:12px; font-weight:700; color:#d04a3a; }
+      .ed[busy] { opacity:.6; pointer-events:none; }
     </style><div class="box">
       <div class="top">
         <button class="pw ${on ? 'on' : ''}" data-a="pow"><ha-icon icon="mdi:power"></ha-icon>${on ? 'On' : 'Off'}</button>
@@ -3962,7 +4032,23 @@ class BaysideSegments extends HTMLElement {
       <div class="row"><button class="all ${this._sel === 'all' ? 'sel' : ''}" data-a="sel" data-i="all">All</button>${segs}</div>
       <div class="hint">${this._sel === 'all' ? 'Pick a colour for the whole light, or tap a section to colour it on its own' : `Colour for section ${this._sel + 1}`}</div>
       <div class="pal">${pal}</div>
-      ${pres ? `<div class="sub">Looks</div><div class="pres">${pres}</div>` : ''}
+      <div class="sub">Looks<button class="sv" data-a="save"><ha-icon icon="mdi:content-save-outline"></ha-icon>Save current</button></div>
+      ${this._mode ? this._editor(gradOf) : ''}
+      ${pres ? `<div class="pres">${pres}</div><div class="hint" style="margin-top:-2px">Hold a look to update, rename or delete it</div>` : ''}
+    </div>`;
+    const f = this.shadowRoot.querySelector('input[name=nm]'); if (f) f.value = this._name || '';
+  }
+  _editor(gradOf) {
+    const m = this._mode; const ed = m.kind === 'edit'; const pr = ed ? this._c.presets[m.i] || {} : null;
+    return `<div class="ed" ${this._busy ? 'busy' : ''}>
+      <div class="t">${ed ? `Edit “${sesc(pr.name)}”` : 'Save the current colours as a look'}</div>
+      ${ed ? `<div class="pv">Saved<i style="background:${gradOf(pr.colors)}"></i></div>` : ''}
+      <div class="pv">${ed ? 'Light now' : `Light now · ${m.cap.brightness}%`}<i style="background:${gradOf(m.cap.colors)}"></i></div>
+      <input name="nm" type="text" enterkeyhint="done" autocomplete="off" placeholder="${ed ? 'Name' : 'Name this look'}" maxlength="24">
+      ${this._err ? `<div class="er">${sesc(this._err)}</div>` : ''}
+      <div class="bt">${ed
+        ? `<button class="go" data-a="upd"><ha-icon icon="mdi:palette-swatch-outline"></ha-icon>Use current colours</button><button data-a="ok">Rename only</button><button data-a="cancel">Cancel</button><button class="rm" data-a="del"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete</button>`
+        : `<button class="go" data-a="ok"><ha-icon icon="mdi:content-save-outline"></ha-icon>${this._busy ? 'Saving…' : 'Save look'}</button><button data-a="cancel">Cancel</button>`}</div>
     </div>`;
   }
   getCardSize() { return 5; }
