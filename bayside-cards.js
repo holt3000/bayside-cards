@@ -3868,8 +3868,10 @@ if (!customElements.get('bayside-drives')) customElements.define('bayside-drives
 // pick a colour, or tap a preset look. Also on/off and brightness for the whole light.
 // Config: entity, segments: [light entities, in order], presets: [{ name, icon, colors: ['#ff0000' | 'k2400', …], brightness }],
 // palette (optional list of colours), step (brightness step %, default 10)
-// "Save current" stores whatever the light is showing now (set here, in the Hue app or anywhere) as a new look; hold a look
-// to update it with the current colours, rename or delete it. Looks are written back into this dashboard's config.
+// Scenes: every Home Assistant scene that covers this light and its sections is listed (oldest first). "Save current" makes
+// a new scene from whatever the light shows now (set here, in the Hue app or anywhere); hold a scene to update it with the
+// current colours, rename or delete it. scene_prefix (default: the light's name) is put before scene names and hidden here;
+// scene_id_prefix names new scene ids. presets (fixed looks in the card config) still work alongside.
 const SPAL = {
   day: { surf: '#ffffff', tile: '#e4e1d9', text: '#1e1e1e', muted: '#5d5a54', gold: '#c08f22', sh: '#1e1e1e' },
   night: { surf: '#3b3d43', tile: '#45484f', text: '#f3efe7', muted: '#bab6ae', gold: '#e8b84f', sh: '#151618' },
@@ -3888,59 +3890,100 @@ class BaysideSegments extends HTMLElement {
     if (!this.shadowRoot) {
       this.attachShadow({ mode: 'open' }); const r = this.shadowRoot;
       r.addEventListener('click', (e) => this._click(e));
-      r.addEventListener('pointerdown', (e) => { const b = e.target.closest('[data-a="pre"]'); if (!b) return; clearTimeout(this._lpT);
-        this._lpT = setTimeout(() => { this._lp = Date.now(); this.dispatchEvent(new CustomEvent('haptic', { bubbles: true, composed: true, detail: 'medium' })); this._open('edit', Number(b.dataset.i)); }, 550); });
+      r.addEventListener('pointerdown', (e) => { const b = e.target.closest('[data-a="scn"]'); if (!b) return; clearTimeout(this._lpT);
+        this._lpT = setTimeout(() => { this._lp = Date.now(); this.dispatchEvent(new CustomEvent('haptic', { bubbles: true, composed: true, detail: 'medium' })); this._open('edit', b.dataset.s); }, 550); });
       ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => r.addEventListener(t, () => clearTimeout(this._lpT)));
       r.addEventListener('pointermove', (e) => { if (Math.abs(e.movementX) + Math.abs(e.movementY) > 6) clearTimeout(this._lpT); });
-      r.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-a="pre"]')) e.preventDefault(); });
+      r.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-a="scn"]')) e.preventDefault(); });
       r.addEventListener('input', (e) => { if (e.target.name === 'nm') this._name = e.target.value; });
       r.addEventListener('keydown', (e) => { if (e.target.name === 'nm' && e.key === 'Enter') { e.preventDefault(); this._save(); } });
     }
   }
-  // Current look as preset colours: one per section, warm whites kept as kelvin
-  _capture() {
-    const h = this._h; const hex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
-    const colors = this._c.segments.map((id) => { const s = h.states[id]; const a = (s && s.attributes) || {};
-      if (!s || s.state !== 'on') return 'k2400';
-      if (a.color_mode === 'color_temp' && a.color_temp_kelvin) return 'k' + a.color_temp_kelvin;
-      return a.rgb_color ? hex(a.rgb_color) : 'k2400'; });
-    const p = h.states[this._c.entity]; const bri = p && p.state === 'on' ? Math.max(1, Math.round((p.attributes.brightness || 0) / 2.55)) : 100;
-    return { colors, brightness: bri };
+  // Scenes for this light: Home Assistant scenes that cover the light and its sections, oldest first
+  _scenes() {
+    const c = this._c; const h = this._h; if (!h) return [];
+    return Object.values(h.states).filter((s) => s.entity_id.startsWith('scene.') && (s.attributes.entity_id || []).includes(c.entity)
+      && c.segments.some((x) => (s.attributes.entity_id || []).includes(x)))
+      .sort((x, y) => String(x.attributes.id || x.entity_id).localeCompare(String(y.attributes.id || y.entity_id)));
   }
-  _open(kind, i) {
-    this._mode = { kind, i, cap: this._capture() }; this._err = '';
-    this._name = kind === 'edit' ? (this._c.presets[i] || {}).name || '' : '';
+  _prefix() { const p = this._h.states[this._c.entity]; return this._c.scene_prefix || (p && p.attributes.friendly_name) || ''; }
+  _short(name) { const pre = this._prefix(); name = String(name || ''); return pre && name.toLowerCase().startsWith(pre.toLowerCase() + ' ') ? name.slice(pre.length + 1) : name; }
+  // Scene configs hold the colours, for the little previews (admin only; previews are just left plain otherwise)
+  async _loadCfgs(list) {
+    this._cfg = this._cfg || {}; const need = list.filter((s) => s.attributes.id && !(s.attributes.id in this._cfg));
+    if (!need.length) return;
+    need.forEach((s) => { this._cfg[s.attributes.id] = null; });
+    await Promise.all(need.map(async (s) => { try { this._cfg[s.attributes.id] = await this._h.callApi('GET', `config/scene/config/${s.attributes.id}`); } catch (e) { /* not admin */ } }));
+    this._key = null; if (!this._mode) this._render();
+  }
+  // What the light is showing now, as scene entity states (sections in the light's own colour mode, so Hue colours come back exactly)
+  _capture() {
+    const h = this._h; const c = this._c; const ents = {}; const prev = [];
+    const p = h.states[c.entity]; const on = p && p.state === 'on';
+    ents[c.entity] = on ? Object.assign({ state: 'on', brightness: p.attributes.brightness }, (p.attributes.effect_list || []).length ? { effect: 'off' } : {}) : { state: 'off' };
+    c.segments.forEach((id) => { const s = h.states[id]; const a = (s && s.attributes) || {};
+      if (!s || s.state !== 'on') { ents[id] = { state: 'off' }; prev.push(null); return; }
+      const e = { state: 'on', brightness: a.brightness };
+      if (a.color_mode === 'color_temp' && a.color_temp_kelvin) Object.assign(e, { color_mode: 'color_temp', color_temp_kelvin: a.color_temp_kelvin });
+      else if (a.xy_color) Object.assign(e, { color_mode: 'xy', xy_color: a.xy_color, rgb_color: a.rgb_color });
+      else if (a.hs_color) Object.assign(e, { color_mode: 'hs', hs_color: a.hs_color, rgb_color: a.rgb_color });
+      else if (a.rgb_color) Object.assign(e, { color_mode: 'rgb', rgb_color: a.rgb_color });
+      ents[id] = e; prev.push(this._entCss(e)); });
+    return { entities: ents, prev, bri: on ? Math.max(1, Math.round((p.attributes.brightness || 0) / 2.55)) : 0 };
+  }
+  _entCss(e) { if (!e || e.state !== 'on') return null; if (e.color_temp_kelvin) return `rgb(${kToRgb(e.color_temp_kelvin).join(',')})`; if (e.rgb_color) return `rgb(${e.rgb_color.join(',')})`; return '#ffd9a0'; }
+  _cfgCols(id) { const cf = this._cfg && this._cfg[id]; if (!cf || !cf.entities) return null; return this._c.segments.map((x) => this._entCss(cf.entities[x])).filter(Boolean); }
+  _open(kind, sid) {
+    const sc = sid ? this._h.states[sid] : null;
+    this._mode = { kind, sid, cap: this._capture() }; this._err = '';
+    this._name = kind === 'edit' && sc ? this._short(sc.attributes.friendly_name) : '';
     this._render(); const f = this.shadowRoot.querySelector('input[name=nm]'); if (f && kind === 'new') setTimeout(() => f.focus(), 50);
   }
   _close() { this._mode = null; this._err = ''; this._key = null; this._render(); }
-  // Write the looks back into the dashboard config (through the open dashboard when possible, so it doesn't show a reload toast)
-  async _persist(presets) {
-    const deep = (root, sel, d = 0) => { if (!root || d > 12) return null; const f = root.querySelector && root.querySelector(sel); if (f) return f;
-      for (const n of (root.querySelectorAll ? root.querySelectorAll('*') : [])) if (n.shadowRoot) { const g = deep(n.shadowRoot, sel, d + 1); if (g) return g; } return null; };
-    const panel = deep(document, 'ha-panel-lovelace'); const lv = panel && panel.lovelace;
-    const seg = location.pathname.split('/')[1]; const urlPath = lv ? lv.urlPath : (seg === 'lovelace' ? null : seg);
-    const cfg = JSON.parse(JSON.stringify(lv && lv.rawConfig ? lv.rawConfig : await this._h.callWS({ type: 'lovelace/config', url_path: urlPath })));
-    let hit = 0; const walk = (o) => { if (Array.isArray(o)) { o.forEach(walk); return; } if (!o || typeof o !== 'object') return;
-      if (o.type === 'custom:bayside-segments' && o.entity === this._c.entity) { o.presets = JSON.parse(JSON.stringify(presets)); hit++; return; }
-      Object.values(o).forEach(walk); };
-    walk(cfg); if (!hit) throw new Error("Couldn't find this card in the dashboard");
-    if (lv && typeof lv.saveConfig === 'function') await lv.saveConfig(cfg);
-    else await this._h.callWS({ type: 'lovelace/config/save', url_path: urlPath, config: cfg });
+  async _setArea(cfgId) {
+    // Put a new scene in the light's area so it shows up with the room
+    const h = this._h; const reg = h.entities || {}; const pe = reg[this._c.entity] || {};
+    const area = pe.area_id || ((h.devices || {})[pe.device_id] || {}).area_id; if (!area) return;
+    for (let i = 0; i < 20; i++) {
+      const st = Object.values(this._h.states).find((s) => s.entity_id.startsWith('scene.') && s.attributes.id === cfgId);
+      if (st) { try { await this._h.callWS({ type: 'config/entity_registry/update', entity_id: st.entity_id, area_id: area }); } catch (e) { /* fine */ } return; }
+      await new Promise((r) => setTimeout(r, 500));
+    }
   }
   async _save(action) {
-    const m = this._mode; if (!m || this._busy) return; const list = JSON.parse(JSON.stringify(this._c.presets || []));
-    const name = (this._name || '').trim();
-    if (action === 'del') list.splice(m.i, 1);
-    else if (m.kind === 'edit') { const pr = list[m.i]; if (!pr) return; pr.name = name || pr.name; if (action === 'upd') { pr.colors = m.cap.colors; pr.brightness = m.cap.brightness; } }
-    else list.push({ name: name || `My look ${list.length + 1}`, icon: 'mdi:star-four-points-outline', colors: m.cap.colors, brightness: m.cap.brightness });
+    const m = this._mode; if (!m || this._busy) return; const h = this._h;
+    const name = (this._name || '').trim(); const pre = this._prefix();
     this._busy = true; this._err = ''; this._render();
-    try { await this._persist(list); this._c = Object.assign({}, this._c, { presets: list }); this._busy = false; this._close(); }
-    catch (e) { this._busy = false; this._err = (e && (e.message || e.code)) || 'Save failed'; if (/unauthori|admin/i.test(this._err)) this._err = 'Only an admin user can save looks'; this._render(); }
+    try {
+      if (m.kind === 'new') {
+        const base = (this._c.scene_id_prefix || this._c.entity.split('.')[1]).replace(/[^a-z0-9_]/gi, '_').toLowerCase();
+        const id = `${base}_${Date.now()}`; const n = name || `Scene ${this._scenes().length + 1}`;
+        await h.callApi('POST', `config/scene/config/${id}`, { id, name: pre ? `${pre} ${n}` : n, icon: 'mdi:palette', entities: m.cap.entities });
+        this._cfg = Object.assign(this._cfg || {}, { [id]: { entities: m.cap.entities } });
+        this._setArea(id);
+      } else {
+        const st = h.states[m.sid]; const id = st && st.attributes.id; if (!id) throw new Error('This scene can’t be edited here');
+        if (action === 'del') { await h.callApi('DELETE', `config/scene/config/${id}`); if (this._cfg) delete this._cfg[id]; }
+        else {
+          const cur = await h.callApi('GET', `config/scene/config/${id}`);
+          const next = Object.assign({}, cur, { id });
+          if (name) next.name = pre ? `${pre} ${name}` : name;
+          if (action === 'upd') { next.entities = m.cap.entities; delete next.metadata; }
+          await h.callApi('POST', `config/scene/config/${id}`, next);
+          this._cfg = Object.assign(this._cfg || {}, { [id]: next });
+        }
+      }
+      this._busy = false; this._close();
+    } catch (e) {
+      this._busy = false; this._err = (e && (e.body && e.body.message || e.message || e.code)) || 'Save failed';
+      if (/unauthori|admin|401|403/i.test(this._err)) this._err = 'Only an admin user can save scenes'; this._render();
+    }
   }
   set hass(h) {
     this._h = h; const ids = [this._c.entity, ...this._c.segments];
     const k = ids.map((id) => { const s = h.states[id]; return s ? s.state + JSON.stringify([s.attributes.rgb_color, s.attributes.brightness]) : ''; }).join('|')
-      + (h.states['binary_sensor.dashboard_night'] || {}).state + (h.states['input_boolean.halloween_theme'] || {}).state;
+      + (h.states['binary_sensor.dashboard_night'] || {}).state + (h.states['input_boolean.halloween_theme'] || {}).state
+      + this._scenes().map((s) => s.entity_id + s.attributes.friendly_name + s.attributes.icon).join(',');
     if (k !== this._key && !this._mode) { this._key = k; this._render(); }
   }
   _call(ent, data) { return this._h.callService('light', 'turn_on', Object.assign({ entity_id: ent }, data)); }
@@ -3967,7 +4010,8 @@ class BaysideSegments extends HTMLElement {
       if (this._sel === 'all') this._apply([col]); else { if (!on) this._call(this._c.entity, {}); this._call(this._c.segments[this._sel], specData(col)); }
       return;
     }
-    if (a === 'pre') { if (this._lp && Date.now() - this._lp < 800) return; const pr = this._c.presets[Number(b.dataset.i)]; if (pr) this._apply(pr.colors || [], pr.brightness); }
+    if (a === 'scn') { if (this._lp && Date.now() - this._lp < 800) return; this._h.callService('scene', 'turn_on', { entity_id: b.dataset.s }); return; }
+    if (a === 'pre') { const pr = this._c.presets[Number(b.dataset.i)]; if (pr) this._apply(pr.colors || [], pr.brightness); }
   }
   _render() {
     if (!this._h) return; const h = this._h; const c = this._c;
@@ -3981,6 +4025,10 @@ class BaysideSegments extends HTMLElement {
       return `<button class="pc" data-a="col" data-c="${sesc(v)}" style="--c:${specCss(v)}" title="${sesc(n)}" aria-label="${sesc(n)}"></button>`; }).join('');
     const gradOf = (list) => { const cols = (list || []).map(specCss);
       return cols.length > 1 ? `linear-gradient(90deg, ${cols.map((x, j) => `${x} ${Math.round(j / cols.length * 100)}% ${Math.round((j + 1) / cols.length * 100)}%`).join(', ')})` : cols[0] || P.surf; };
+    const scs = this._scenes(); this._loadCfgs(scs);
+    const cssGrad = (cols) => (cols && cols.length > 1 ? `linear-gradient(90deg, ${cols.map((x, j) => `${x} ${Math.round(j / cols.length * 100)}% ${Math.round((j + 1) / cols.length * 100)}%`).join(', ')})` : (cols && cols[0]) || P.tile);
+    const scHtml = scs.map((st) => { const cols = this._cfgCols(st.attributes.id);
+      return `<button class="pr" data-a="scn" data-s="${sesc(st.entity_id)}"><i style="background:${cssGrad(cols)}"></i><span>${st.attributes.icon ? `<ha-icon icon="${sesc(st.attributes.icon)}"></ha-icon>` : ''}${sesc(this._short(st.attributes.friendly_name))}</span></button>`; }).join('');
     const pres = c.presets.map((pr, i) => { const grad = gradOf(pr.colors);
       return `<button class="pr" data-a="pre" data-i="${i}"><i style="background:${grad}"></i><span>${pr.icon ? `<ha-icon icon="${sesc(pr.icon)}"></ha-icon>` : ''}${sesc(pr.name)}</span></button>`; }).join('');
     this.shadowRoot.innerHTML = `<style>
@@ -4032,23 +4080,25 @@ class BaysideSegments extends HTMLElement {
       <div class="row"><button class="all ${this._sel === 'all' ? 'sel' : ''}" data-a="sel" data-i="all">All</button>${segs}</div>
       <div class="hint">${this._sel === 'all' ? 'Pick a colour for the whole light, or tap a section to colour it on its own' : `Colour for section ${this._sel + 1}`}</div>
       <div class="pal">${pal}</div>
-      <div class="sub">Looks<button class="sv" data-a="save"><ha-icon icon="mdi:content-save-outline"></ha-icon>Save current</button></div>
-      ${this._mode ? this._editor(gradOf) : ''}
-      ${pres ? `<div class="pres">${pres}</div><div class="hint" style="margin-top:-2px">Hold a look to update, rename or delete it</div>` : ''}
+      <div class="sub">Scenes<button class="sv" data-a="save"><ha-icon icon="mdi:content-save-outline"></ha-icon>Save current</button></div>
+      ${this._mode ? this._editor(cssGrad) : ''}
+      ${scHtml || pres ? `<div class="pres">${scHtml}${pres}</div>` : ''}
+      ${scHtml ? '<div class="hint" style="margin-top:-2px">Hold a scene to update, rename or delete it</div>' : ''}
     </div>`;
     const f = this.shadowRoot.querySelector('input[name=nm]'); if (f) f.value = this._name || '';
   }
-  _editor(gradOf) {
-    const m = this._mode; const ed = m.kind === 'edit'; const pr = ed ? this._c.presets[m.i] || {} : null;
+  _editor(cssGrad) {
+    const m = this._mode; const ed = m.kind === 'edit'; const st = ed ? this._h.states[m.sid] : null;
+    const nm = st ? this._short(st.attributes.friendly_name) : '';
     return `<div class="ed" ${this._busy ? 'busy' : ''}>
-      <div class="t">${ed ? `Edit “${sesc(pr.name)}”` : 'Save the current colours as a look'}</div>
-      ${ed ? `<div class="pv">Saved<i style="background:${gradOf(pr.colors)}"></i></div>` : ''}
-      <div class="pv">${ed ? 'Light now' : `Light now · ${m.cap.brightness}%`}<i style="background:${gradOf(m.cap.colors)}"></i></div>
-      <input name="nm" type="text" enterkeyhint="done" autocomplete="off" placeholder="${ed ? 'Name' : 'Name this look'}" maxlength="24">
+      <div class="t">${ed ? `Edit “${sesc(nm)}”` : 'Save the current colours as a scene'}</div>
+      ${ed ? `<div class="pv">Saved<i style="background:${cssGrad(this._cfgCols(st && st.attributes.id))}"></i></div>` : ''}
+      <div class="pv">Light now${m.cap.bri ? ` · ${m.cap.bri}%` : ' · off'}<i style="background:${cssGrad(m.cap.prev.filter(Boolean))}"></i></div>
+      <input name="nm" type="text" enterkeyhint="done" autocomplete="off" placeholder="${ed ? 'Name' : 'Name this scene'}" maxlength="28">
       ${this._err ? `<div class="er">${sesc(this._err)}</div>` : ''}
       <div class="bt">${ed
         ? `<button class="go" data-a="upd"><ha-icon icon="mdi:palette-swatch-outline"></ha-icon>Use current colours</button><button data-a="ok">Rename only</button><button data-a="cancel">Cancel</button><button class="rm" data-a="del"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete</button>`
-        : `<button class="go" data-a="ok"><ha-icon icon="mdi:content-save-outline"></ha-icon>${this._busy ? 'Saving…' : 'Save look'}</button><button data-a="cancel">Cancel</button>`}</div>
+        : `<button class="go" data-a="ok"><ha-icon icon="mdi:content-save-outline"></ha-icon>${this._busy ? 'Saving…' : 'Save scene'}</button><button data-a="cancel">Cancel</button>`}</div>
     </div>`;
   }
   getCardSize() { return 5; }
