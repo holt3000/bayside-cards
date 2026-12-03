@@ -3970,7 +3970,7 @@ class BaysideSegments extends HTMLElement {
 if (!customElements.get('bayside-segments')) customElements.define('bayside-segments', BaysideSegments);
 }
 
-// ════════════════════════════════════════ Who's away (bayside-away) — details under the map in the Away pop-up
+// ════════════════════════════════════════ Who's away (bayside-away) — details under the map in the Away pop-up  
 {
 // Config: people: [{ person, name (first name), phone (sensor prefix of the phone's Companion app, e.g. 'sensor.jh_iphone') }],
 // car: { name, tracker, fuel, range, updated, tires: [psi sensors] }
