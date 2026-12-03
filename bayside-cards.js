@@ -4192,7 +4192,7 @@ class BaysideAway extends HTMLElement {
           cell('mdi:map-marker-distance', 'Range', rng != null ? `${Math.round(rng)} mi` : null),
           cell('mdi:car-tire-alert', 'Tires', lo != null ? `${lo}–${Math.max(...tires)} psi` : null, lo != null && lo < 28 ? 'bad' : '')] }));
     }
-    const homeRow = home.length ? `<div class="hm"><em><ha-icon icon="mdi:home"></ha-icon>At home</em>${home.map(({ p, s }) => `<span data-more="${aesc(p.person)}"><i style="${s.attributes.entity_picture ? `background-image:url('${aesc(s.attributes.entity_picture)}')` : ''}"></i><b>${aesc(p.name || String(s.attributes.friendly_name || '').split(' ')[0])}</b><small>since ${aesc(clock(s.last_changed))}</small></span>`).join('')}</div>` : '';
+    const homeRow = home.length ? `<div class="hm"><em><ha-icon icon="mdi:home"></ha-icon>At home</em><div class="hp">${home.map(({ p, s }) => `<span data-more="${aesc(p.person)}"><i style="${s.attributes.entity_picture ? `background-image:url('${aesc(s.attributes.entity_picture)}')` : ''}"></i><div><b>${aesc(p.name || String(s.attributes.friendly_name || '').split(' ')[0])}</b><small>since ${aesc(clock(s.last_changed))}</small></div></span>`).join('')}</div></div>` : '';
     this.shadowRoot.innerHTML = `<style>
       :host { display:block; padding:2px 8px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); color:${P.text}; container-type:inline-size; }
       * { box-sizing:border-box; }
@@ -4211,11 +4211,13 @@ class BaysideAway extends HTMLElement {
       .c small { display:flex; align-items:center; gap:4px; font-size:9.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:${P.muted}; --mdc-icon-size:13px; white-space:nowrap; }
       .c b { display:block; margin-top:3px; font-size:15px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .c.bad b, .c.bad small { color:${P.red}; }
-      .hm { grid-column:1 / -1; display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; background:${P.tile}; padding:8px 12px; }
+      .hm { grid-column:1 / -1; display:flex; flex-direction:column; gap:10px; background:${P.tile}; padding:10px 12px 12px; }
       .hm em { font-style:normal; display:flex; align-items:center; gap:6px; font-size:10.5px; font-weight:800; letter-spacing:.09em; text-transform:uppercase; color:${P.muted}; --mdc-icon-size:15px; }
-      .hm span { display:flex; align-items:center; gap:8px; cursor:pointer; }
-      .hm i { width:30px; height:30px; background:${P.surf} center/cover no-repeat; box-shadow:2px 2px 0 ${P.sh}; }
-      .hm b { font-size:14px; font-weight:800; } .hm small { font-size:11.5px; font-weight:600; color:${P.muted}; }
+      .hp { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:10px 16px; }
+      .hm span { display:grid; grid-template-columns:36px minmax(0,1fr); align-items:center; gap:10px; cursor:pointer; min-width:0; }
+      .hm span div { display:flex; flex-direction:column; min-width:0; }
+      .hm i { width:36px; height:36px; background:${P.surf} center/cover no-repeat; box-shadow:2px 2px 0 ${P.sh}; }
+      .hm b { font-size:14.5px; font-weight:800; line-height:1.2; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .hm small { font-size:11.5px; font-weight:600; color:${P.muted}; line-height:1.3; }
       .map { grid-column:1 / -1; height:28vh; min-height:190px; max-height:260px; box-shadow:6px 6px 0 ${P.sh}; margin:0 4px 6px 0; background:${P.tile}; overflow:hidden; }
       .map > * { display:block; height:100%; --ha-card-border-radius:0; --ha-card-box-shadow:none; --ha-card-border-width:0; }
     </style><div class="grid">${c.map ? '<div class="map"></div>' : ''}${homeRow}${cards.join('')}</div>`;
