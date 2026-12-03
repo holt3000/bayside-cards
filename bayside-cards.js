@@ -4039,7 +4039,7 @@ class BaysideAway extends HTMLElement {
         sub: `Left home at ${clock(this._left(p.person, s))}`, link: maps(s), cells: [
           cell(bst === 'Charging' ? 'mdi:battery-charging' : 'mdi:battery', 'Phone', bat != null ? `${bat}%` : null, bat != null && Number(bat) <= 20 ? 'bad' : ''),
           cell(inCar ? 'mdi:car-connected' : ct === 'Wi-Fi' ? 'mdi:wifi' : 'mdi:signal-cellular-3', 'Connected', inCar ? (c.car.name || 'Car') : ct === 'Wi-Fi' && ssid ? ssid : ct),
-          cell('mdi:clock-outline', 'Out for', since(this._left(p.person, s)))] });
+          cell('mdi:clock-outline', 'Out for', since(this._left(p.person, s)).replace(' hr ', 'h ').replace(' min', 'm').replace(' hr', 'h'))] });
     });
     if (c.car && car) {
       const fuel = this._v(c.car.fuel); const rng = this._v(c.car.range); const upd = this._v(c.car.updated);
@@ -4056,7 +4056,7 @@ class BaysideAway extends HTMLElement {
       :host { display:block; padding:2px 8px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); color:${P.text}; container-type:inline-size; }
       * { box-sizing:border-box; }
       .grid { display:grid; grid-template-columns:1fr; gap:12px; }
-      @container (min-width: 640px) { .grid { grid-template-columns:1fr 1fr; } }
+      @container (min-width: 640px) { .grid { grid-template-columns:1fr 1fr; } .map { height:56vh; min-height:380px; max-height:none; } }
       .pc { background:${P.tile}; padding:12px; display:grid; grid-template-rows:auto auto; gap:12px; }
       .hd { display:grid; grid-template-columns:48px minmax(0,1fr) 40px; align-items:center; gap:12px; cursor:pointer; min-height:48px; }
       .av { width:48px; height:48px; background:${P.surf} center/cover no-repeat; display:flex; align-items:center; justify-content:center; box-shadow:3px 3px 0 ${P.sh}; --mdc-icon-size:28px; }
@@ -4075,7 +4075,7 @@ class BaysideAway extends HTMLElement {
       .hm span { display:flex; align-items:center; gap:8px; cursor:pointer; }
       .hm i { width:30px; height:30px; background:${P.surf} center/cover no-repeat; box-shadow:2px 2px 0 ${P.sh}; }
       .hm b { font-size:14px; font-weight:800; } .hm small { font-size:11.5px; font-weight:600; color:${P.muted}; }
-      .map { grid-column:1 / -1; height:var(--bay-map-h, 46vh); min-height:300px; box-shadow:6px 6px 0 ${P.sh}; margin:0 4px 6px 0; background:${P.tile}; overflow:hidden; }
+      .map { grid-column:1 / -1; height:28vh; min-height:190px; max-height:260px; box-shadow:6px 6px 0 ${P.sh}; margin:0 4px 6px 0; background:${P.tile}; overflow:hidden; }
       .map > * { display:block; height:100%; --ha-card-border-radius:0; --ha-card-box-shadow:none; --ha-card-border-width:0; }
     </style><div class="grid">${c.map ? '<div class="map"></div>' : ''}${homeRow}${cards.join('')}</div>`;
     if (c.map) this._mountMap();
