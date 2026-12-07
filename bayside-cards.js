@@ -2652,6 +2652,30 @@ customElements.whenDefined('bayside-tile').then(() => {
   };
 });
 
+// ───────── Tiles lit when any of a set of things is on (e.g. TV Remotes when any TV is on).
+// Config: on_any: [entity | { entity, name }] — counts as on unless its state is off/Off/idle/standby/unavailable/unknown.
+// Label becomes "Den on" for one, "2 on" for several; the tile's own label shows when everything is off.
+customElements.whenDefined('bayside-tile').then(() => {
+  const C = customElements.get('bayside-tile');
+  if (C.prototype.__bayAny) return;
+  C.prototype.__bayAny = true;
+  const OFF = ['off', 'Off', 'idle', 'standby', 'unavailable', 'unknown', 'None', ''];
+  const items = (c) => (c.on_any || []).map((x) => (typeof x === 'string' ? { entity: x } : x)).filter((x) => x && x.entity);
+  const origWatch = C.prototype._watch;
+  C.prototype._watch = function () { const w = origWatch.call(this); return this._c && this._c.on_any ? w.concat(items(this._c).map((x) => x.entity)) : w; };
+  const origInfo = C.prototype._info;
+  C.prototype._info = function () {
+    const r = origInfo.call(this); const c = this._c;
+    if (c && c.on_any && this._h) {
+      const lit = items(c).filter((x) => { const st = this._h.states[x.entity]; return st && !OFF.includes(st.state); });
+      r.on = lit.length > 0;
+      if (lit.length === 1) r.label = `${lit[0].name || (this._h.states[lit[0].entity].attributes.friendly_name || 'One')} on`;
+      else if (lit.length > 1) r.label = `${lit.length} on`;
+    }
+    return r;
+  };
+});
+
 // ───────── Room tiles: tell Sonos TV audio apart from music ("TV on" instead of "Music playing").
 customElements.whenDefined('bayside-tile').then(() => {
   const C = customElements.get('bayside-tile');
