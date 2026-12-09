@@ -3160,7 +3160,9 @@ customElements.whenDefined('cast-music-panel').then(() => {
 // cameras as picture tiles below (tap one to make it the live view). Config: cameras: [{ entity, name, snapshot (a
 // faster still-image camera entity), rotate (180 for an upside-down camera), light (a light to toggle from the view),
 // scrypted (Scrypted NVR card id: plays the live view in Scrypted's player, with audio; tap it for the full player
-// with talk) }]. Optional chrome (px, default 190): the height the pop-up's title and padding take up, used to shrink
+// with talk) }]. A garage alert or a tap on a recent-activity clip can play a recording in the big view: open the
+// dashboard with ?clip=<ms> (Scrypted cameras), or send window event 'bayside-clip' { t, scrypted }. A Live button
+// goes back to the live view. Optional chrome (px, default 190): the height the pop-up's title and padding take up, used to shrink
 // the live view on wide screens so it and all the camera tiles fit without scrolling.
 (() => {
   if (customElements.get('bayside-cams')) return;
@@ -3197,14 +3199,37 @@ customElements.whenDefined('cast-music-panel').then(() => {
       }
     }
     connectedCallback() {
+      if (!this._onClip) {
+        this._onClip = (e) => this._playClip(e.detail || {});
+        window.addEventListener('bayside-clip', this._onClip);
+      }
       if (!this._io) {
         this._io = new IntersectionObserver((en) => { const v = en.some((x) => x.isIntersecting); if (v !== this._vis) { this._vis = v; v ? this._start() : this._stop(); } });
       }
       this._io.observe(this);
     }
     disconnectedCallback() { if (this._io) this._io.disconnect(); this._vis = false; this._stop(); }
+    // Play a Scrypted recording at time t (ms) in the big view; t null goes back to live.
+    _playClip({ t, scrypted }) {
+      const cams = this._cams();
+      const i = t ? cams.findIndex((c) => c.scrypted != null && (scrypted == null || String(c.scrypted) === String(scrypted))) : this._cur;
+      if (i < 0) return;
+      t = t ? Number(t) : null;
+      if (t) { try { localStorage.setItem('bayside_last_garage_clip', String(t)); } catch (_) { /* blocked */ } }
+      this._stop(); this._cur = i; this._clip = t; this._grab = 0; this._spk = false; this._mic = false; this._key = null; this._render();
+      if (t) window.dispatchEvent(new CustomEvent('bayside-clip-shown', { detail: { t } }));
+    }
+    _clipFromUrl() {
+      const q = new URLSearchParams(location.search); const t = q.get('clip');
+      if (!t) return;
+      q.delete('clip'); const qs = q.toString();
+      history.replaceState(history.state, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+      this._playClip({ t });
+    }
     set hass(h) {
+      const first = !this._h;
       this._h = h;
+      if (first && this._c && this._cams().length) setTimeout(() => this._clipFromUrl(), 0);
       if (this._live) this._live.hass = h;
       const k = (this._c.cameras || []).map((x) => ((h.states[x.entity] || {}).state === 'unavailable' ? 0 : 1)).join('')
         + ['binary_sensor.dashboard_night', 'input_boolean.halloween_theme'].map((id) => (h.states[id] || {}).state).join('|') + this._cur;
@@ -3220,6 +3245,8 @@ customElements.whenDefined('cast-music-panel').then(() => {
       const P = this._P(); const cams = this._cams(); const cur = cams[this._cur] || cams[0]; if (!cur) return;
       const off = (cam) => { const s = this._h.states[cam.entity]; return !s || s.state === 'unavailable'; };
       const lt = cur.light && this._h.states[cur.light];
+      const clip = this._clip && cur.scrypted != null ? this._clip : null;
+      const clipAt = clip ? new Date(clip + 3000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
       this.shadowRoot.innerHTML = `<style>
         :host { display:block; padding:4px 6px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); container-type:inline-size; color:${P.text};
           --tile:${P.tile}; --sh:${P.sh}; --gold:${P.gold}; --red:${P.red}; --muted:${P.muted}; }
@@ -3246,6 +3273,10 @@ customElements.whenDefined('cast-music-panel').then(() => {
         .tl.off .pic { opacity:.35; }
         .tl .ic { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#888; --mdc-icon-size:26px; }
         .live scrypted-nvr-camera { display:block; width:100%; height:100%; }
+        .clipbox { position:absolute; inset:0; overflow:hidden; background:#000; }
+        .clipbox iframe { position:absolute; left:0; top:0; width:820px; height:1000px; border:0; transform-origin:0 0; pointer-events:none; }
+        .chip i.clip { background:var(--gold); box-shadow:0 0 0 3px rgba(232,184,79,.3); }
+        .golive { width:auto; padding:0 12px; gap:6px; font-size:12.5px; font-weight:800; letter-spacing:.04em; --mdc-icon-size:16px; }
         @container (min-width: 760px) {
           .thumbs { grid-template-columns:repeat(4, minmax(0,1fr)); }
           /* Wide screens (iPad): size the live view so it plus the row of tiles fits the screen height. A tile row is
@@ -3257,8 +3288,8 @@ customElements.whenDefined('cast-music-panel').then(() => {
         <div class="feat">
           <div class="pic" id="fpic" style="${cached(cur.entity) ? `background-image:url('${cached(cur.entity)}')` : ''}"></div>
           ${off(cur) ? '<div class="msg"><ha-icon icon="mdi:video-off-outline"></ha-icon>Camera offline</div>' : `<div class="msg" id="fmsg" style="${cached(cur.entity) ? 'display:none' : ''}"><ha-icon icon="mdi:loading"></ha-icon>Connecting…</div><div class="live ${cur.rotate === 180 ? 'rot' : ''}" id="live"></div>`}
-          <div class="chip"><i id="dot"></i>${esc(cur.name || cur.entity)}</div>
-          <div class="acts">${cur.scrypted != null && !off(cur) ? `<button class="ab ${this._spk ? 'on' : ''}" data-a="spk" title="${this._spk ? 'Mute' : 'Listen'}"><ha-icon icon="${this._spk ? 'mdi:volume-high' : 'mdi:volume-off'}"></ha-icon></button><button class="ab ${this._mic ? 'on' : ''}" data-a="mic" title="${window.isSecureContext ? (this._mic ? 'Stop talking' : 'Talk') : 'Talk needs the app or an https address'}" ${window.isSecureContext ? '' : 'style="opacity:.45"'}><ha-icon icon="${this._mic ? 'mdi:microphone' : 'mdi:microphone-off'}"></ha-icon></button>` : ''}${lt ? `<button class="ab ${lt.state === 'on' ? 'on' : ''}" data-a="light" title="Light"><ha-icon icon="mdi:light-flood-down"></ha-icon></button>` : ''}<button class="ab" data-a="full" title="Full screen"><ha-icon icon="mdi:arrow-expand"></ha-icon></button></div>
+          <div class="chip"><i id="dot" class="${clip ? 'clip' : ''}"></i>${esc(cur.name || cur.entity)}${clip ? ' · ' + esc(clipAt) : ''}</div>
+          <div class="acts">${clip ? '<button class="ab golive" data-a="golive" title="Go live"><ha-icon icon="mdi:access-point"></ha-icon>LIVE</button>' : cur.scrypted != null && !off(cur) ? `<button class="ab ${this._spk ? 'on' : ''}" data-a="spk" title="${this._spk ? 'Mute' : 'Listen'}"><ha-icon icon="${this._spk ? 'mdi:volume-high' : 'mdi:volume-off'}"></ha-icon></button><button class="ab ${this._mic ? 'on' : ''}" data-a="mic" title="${window.isSecureContext ? (this._mic ? 'Stop talking' : 'Talk') : 'Talk needs the app or an https address'}" ${window.isSecureContext ? '' : 'style="opacity:.45"'}><ha-icon icon="${this._mic ? 'mdi:microphone' : 'mdi:microphone-off'}"></ha-icon></button>` : ''}${lt ? `<button class="ab ${lt.state === 'on' ? 'on' : ''}" data-a="light" title="Light"><ha-icon icon="mdi:light-flood-down"></ha-icon></button>` : ''}<button class="ab" data-a="full" title="Full screen"><ha-icon icon="mdi:arrow-expand"></ha-icon></button></div>
         </div>
         <div class="thumbs">${cams.map((cam, i) => {
           const pic = cached(cam.entity);
@@ -3275,10 +3306,19 @@ customElements.whenDefined('cast-music-panel').then(() => {
       if (!this._h || !this.shadowRoot) return;
       const cams = this._cams(); const cur = cams[this._cur];
       const host = this.shadowRoot.getElementById('live');
-      if (host && cur && this._liveFor !== cur.entity) {
-        this._liveFor = cur.entity;
+      const want = cur && (this._clip && cur.scrypted != null ? cur.entity + '@' + this._clip : cur.entity);
+      if (host && cur && this._liveFor !== want) {
+        this._liveFor = want;
         let card;
-        if (cur.scrypted != null && customElements.get('scrypted-nvr-camera')) {
+        if (this._clip && cur.scrypted != null) {
+          // A recording: Scrypted's timeline page, lined up so only its video shows (see _alignClip).
+          card = document.createElement('div'); card.className = 'clipbox';
+          const f = document.createElement('iframe');
+          f.setAttribute('allow', 'autoplay; fullscreen');
+          const base = (customElements.get('scrypted-nvr-camera') && this._scryptedBase()) || '';
+          f.src = base + '/endpoint/@scrypted/nvr/public/#/timeline/' + cur.scrypted + '?playbackTime=' + this._clip;
+          card.appendChild(f); this._clipFrame = f;
+        } else if (cur.scrypted != null && customElements.get('scrypted-nvr-camera')) {
           // Scrypted's own player: live video with audio; a tap opens its full player (timeline, speaker, talk).
           card = document.createElement('scrypted-nvr-camera');
           card.setConfig({ id: cur.scrypted, live: true, destination: 'low-resolution', imageClick: 'popup', videoClick: 'popup', theme: this._P() === PAL.day ? 'light' : 'dark', speakerOn: !!this._spk, microphoneOn: !!this._mic, style: 'width:100%; height:100%; aspect-ratio:16/9;' });
@@ -3287,7 +3327,7 @@ customElements.whenDefined('cast-music-panel').then(() => {
           card = helpers.createCardElement({ type: 'picture-entity', entity: cur.entity, camera_view: 'live', show_name: false, show_state: false, aspect_ratio: '16:9', tap_action: { action: 'none' }, hold_action: { action: 'none' } });
           card.hass = this._h;
         }
-        if (this._liveFor !== cur.entity) return; // switched cameras while loading
+        if (this._liveFor !== want) return; // switched cameras while loading
         this._live = card; host.innerHTML = ''; host.appendChild(card);
       }
       clearInterval(this._poll);
@@ -3299,11 +3339,33 @@ customElements.whenDefined('cast-music-panel').then(() => {
       clearInterval(this._poll); clearInterval(this._still);
       const host = this.shadowRoot && this.shadowRoot.getElementById('live');
       if (host) host.innerHTML = '';
-      this._live = null; this._liveFor = null;
+      this._live = null; this._liveFor = null; this._clipFrame = null;
+    }
+    // Where Scrypted is served through Home Assistant (the /api/scrypted/<token> address its web components load from).
+    _scryptedBase() {
+      if (this._sb) return this._sb;
+      if (this._c.scrypted_base) return (this._sb = this._c.scrypted_base);
+      const s = [...document.querySelectorAll('script[src*="/api/scrypted/"], link[href*="/api/scrypted/"]')].map((e) => e.src || e.href)[0]
+        || (performance.getEntriesByType('resource').map((r) => r.name).find((n) => n.includes('/api/scrypted/')) || '');
+      const m = s.match(/(\/api\/scrypted\/[^/]+)/); this._sb = m ? m[1] : ''; return this._sb;
+    }
+    // Scale and shift the timeline page so its video fills the big view, whatever layout Scrypted picked.
+    _alignClip() {
+      const f = this._clipFrame; if (!f) return null;
+      let d; try { d = f.contentDocument; } catch (_) { return null; }
+      if (!d) return null;
+      const vids = [...d.querySelectorAll('video')].filter((v) => v.getBoundingClientRect().width > 50);
+      const v = vids.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width)[0];
+      if (!v) return null;
+      const r = v.getBoundingClientRect(); const box = f.parentElement.getBoundingClientRect();
+      if (!r.width || !box.width) return null;
+      const k = Math.max(box.width / r.width, box.height / r.height);
+      f.style.transform = `translate(${(-r.x * k + (box.width - r.width * k) / 2).toFixed(1)}px, ${(-r.y * k + (box.height - r.height * k) / 2).toFixed(1)}px) scale(${k.toFixed(4)})`;
+      return v;
     }
     _tick() {
       const host = this.shadowRoot.getElementById('live'); if (!host) return;
-      const v = findVideo(host); const ok = v && v.readyState >= 2 && v.videoWidth;
+      const v = this._clipFrame ? this._alignClip() : findVideo(host); const ok = v && v.readyState >= 2 && v.videoWidth;
       host.classList.toggle('on', !!ok);
       const dot = this.shadowRoot.getElementById('dot'); if (dot) dot.classList.toggle('on', !!ok);
       const msg = this.shadowRoot.getElementById('fmsg'); if (msg && ok) msg.style.display = 'none';
@@ -3311,7 +3373,7 @@ customElements.whenDefined('cast-music-panel').then(() => {
       if (!ok) { this._okAt = 0; return; }
       if (!this._okAt) this._okAt = Date.now();
       const cur = this._cams()[this._cur];
-      if (cur && Date.now() - this._okAt > 3000 && (!this._grab || Date.now() - this._grab > 15000)) {
+      if (cur && !this._clipFrame && Date.now() - this._okAt > 3000 && (!this._grab || Date.now() - this._grab > 15000)) {
         this._grab = Date.now();
         const url = toData(v, cur.rotate); if (url) { keep(cur.entity, url); this._paint(this._cur, url); }
       }
@@ -3331,10 +3393,11 @@ customElements.whenDefined('cast-music-panel').then(() => {
     }
     _click(e) {
       const t = e.target.closest('[data-i]');
-      if (t) { const i = Number(t.dataset.i); if (i !== this._cur) { this._stop(); this._cur = i; this._grab = 0; this._spk = false; this._mic = false; this._key = null; this._render(); } return; }
+      if (t) { const i = Number(t.dataset.i); if (i !== this._cur || this._clip) { this._stop(); this._cur = i; this._clip = null; this._grab = 0; this._spk = false; this._mic = false; this._key = null; this._render(); } return; }
       const b = e.target.closest('[data-a]'); if (!b) return;
       const cur = this._cams()[this._cur];
       this.dispatchEvent(new CustomEvent('haptic', { bubbles: true, composed: true, detail: 'light' }));
+      if (b.dataset.a === 'golive') { this._playClip({ t: null }); return; }
       if (b.dataset.a === 'light' && cur.light) this._h.callService('light', 'toggle', { entity_id: cur.light });
       if (b.dataset.a === 'full') this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: cur.entity } }));
       if (b.dataset.a === 'spk') {
