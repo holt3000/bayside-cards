@@ -3204,11 +3204,11 @@ customElements.whenDefined('cast-music-panel').then(() => {
         window.addEventListener('bayside-clip', this._onClip);
       }
       if (!this._io) {
-        this._io = new IntersectionObserver((en) => { const v = en.some((x) => x.isIntersecting); if (v !== this._vis) { this._vis = v; v ? this._start() : this._stop(); } });
+        this._io = new IntersectionObserver((en) => { const v = en.some((x) => x.isIntersecting); if (v !== this._vis) { this._vis = v; v ? this._start() : (this._stop(), this._parkLayer()); } });
       }
       this._io.observe(this);
     }
-    disconnectedCallback() { if (this._io) this._io.disconnect(); this._vis = false; this._stop(); }
+    disconnectedCallback() { if (this._io) this._io.disconnect(); this._vis = false; this._stop(); this._parkLayer(); }
     // Play a Scrypted recording at time t (ms) in the big view; t null goes back to live.
     _playClip({ t, scrypted }) {
       const cams = this._cams();
@@ -3247,8 +3247,11 @@ customElements.whenDefined('cast-music-panel').then(() => {
       const lt = cur.light && this._h.states[cur.light];
       const clip = this._clip && cur.scrypted != null ? this._clip : null;
       const clipAt = clip ? new Date(clip + 3000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
-      this.shadowRoot.innerHTML = `<style>
-        :host { display:block; padding:4px 6px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); container-type:inline-size; color:${P.text};
+      // The card's own content is rebuilt on each render; the clip player layer (see _layer) sits beside it so it keeps
+      // running between renders.
+      if (!this._main || this._main.parentNode !== this.shadowRoot) { this._main = document.createElement('div'); this.shadowRoot.prepend(this._main); }
+      this._main.innerHTML = `<style>
+        :host { position:relative; display:block; padding:4px 6px 8px 2px; font-family: Lexend, var(--paper-font-body1_-_font-family, sans-serif); container-type:inline-size; color:${P.text};
           --tile:${P.tile}; --sh:${P.sh}; --gold:${P.gold}; --red:${P.red}; --muted:${P.muted}; }
         * { box-sizing:border-box; } button { font:inherit; border:none; cursor:pointer; padding:0; color:inherit; -webkit-tap-highlight-color:transparent; }
         .lay { display:grid; gap:14px; }
@@ -3273,8 +3276,12 @@ customElements.whenDefined('cast-music-panel').then(() => {
         .tl.off .pic { opacity:.35; }
         .tl .ic { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#888; --mdc-icon-size:26px; }
         .live scrypted-nvr-camera { display:block; width:100%; height:100%; }
-        .clipbox { position:absolute; inset:0; overflow:hidden; background:#000; }
-        .clipbox iframe { position:absolute; left:0; top:0; width:820px; height:1000px; border:0; transform-origin:0 0; pointer-events:none; }
+        .cl { position:absolute; z-index:1; overflow:hidden; background:#000; visibility:hidden; pointer-events:none; }
+        .cl.show { visibility:visible; }
+        .cl iframe { position:absolute; left:0; top:0; width:820px; height:1000px; border:0; transform-origin:0 0; opacity:0; transition:opacity .25s; }
+        .cl.ok iframe { opacity:1; }
+        .cl .m { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; gap:8px; color:#ddd; font-size:13px; font-weight:700; --mdc-icon-size:20px; }
+        .cl.ok .m { display:none; }
         .chip i.clip { background:var(--gold); box-shadow:0 0 0 3px rgba(232,184,79,.3); }
         .golive { width:auto; padding:0 12px; gap:6px; font-size:12.5px; font-weight:800; letter-spacing:.04em; --mdc-icon-size:16px; }
         @container (min-width: 760px) {
@@ -3301,24 +3308,58 @@ customElements.whenDefined('cast-music-panel').then(() => {
       </div>`;
       this._liveFor = null;
       if (this._vis) this._start();
+      this._placeLayer();
+    }
+    // Recordings play in a Scrypted timeline page kept loaded in the background while the pop-up is open, so moving
+    // to another clip is a quick jump instead of starting Scrypted again (about 1 second instead of 6 or 7).
+    _layer() {
+      if (this._cl && this._cl.parentNode === this.shadowRoot) return this._cl;
+      const cl = document.createElement('div'); cl.className = 'cl';
+      cl.innerHTML = '<div class="m"><ha-icon icon="mdi:loading"></ha-icon>Loading clip…</div>';
+      const f = document.createElement('iframe'); f.setAttribute('allow', 'autoplay; fullscreen'); f.setAttribute('tabindex', '-1');
+      cl.appendChild(f); this.shadowRoot.appendChild(cl);
+      this._cl = cl; this._clipFrame = f; this._clRoute = null;
+      return cl;
+    }
+    _route(r) {
+      this._layer(); const f = this._clipFrame;
+      if (this._clRoute === r) return;
+      const base = this._scryptedBase(); if (!base) return;
+      this._clRoute = r; this._clAt = Date.now(); this._cl.classList.remove('ok');
+      let w = null; try { w = f.getAttribute('src') && f.contentWindow && f.contentWindow.location.pathname.includes('/endpoint/@scrypted/nvr/public') ? f.contentWindow : null; } catch (_) { w = null; }
+      if (w) w.location.hash = '#' + r; else f.src = base + '/endpoint/@scrypted/nvr/public/#' + r;
+    }
+    _parkLayer() { // hide it and stop the recording stream, but keep Scrypted loaded
+      if (!this._cl) return;
+      this._cl.classList.remove('show');
+      if (this._clRoute && this._clRoute.startsWith('/timeline')) this._route('/detections');
+    }
+    _placeLayer() {
+      if (!this._cl || !this.shadowRoot) return; const feat = this.shadowRoot.querySelector('.feat'); if (!feat) return;
+      const a = feat.getBoundingClientRect(); const b = this.getBoundingClientRect();
+      if (!a.width) return;
+      Object.assign(this._cl.style, { left: (a.left - b.left) + 'px', top: (a.top - b.top) + 'px', width: a.width + 'px', height: a.height + 'px' });
+      if (!this._ro) this._ro = new ResizeObserver(() => this._placeLayer());
+      if (this._roFeat !== feat) { if (this._roFeat) this._ro.unobserve(this._roFeat); this._ro.observe(feat); this._roFeat = feat; }
     }
     async _start() {
       if (!this._h || !this.shadowRoot) return;
       const cams = this._cams(); const cur = cams[this._cur];
       const host = this.shadowRoot.getElementById('live');
       const want = cur && (this._clip && cur.scrypted != null ? cur.entity + '@' + this._clip : cur.entity);
-      if (host && cur && this._liveFor !== want) {
+      const clipMode = !!(cur && this._clip && cur.scrypted != null);
+      if (clipMode) {
+        this._layer(); this._placeLayer(); this._cl.classList.add('show');
+        this._route('/timeline/' + cur.scrypted + '?playbackTime=' + this._clip);
+        if (host) host.innerHTML = ''; this._live = null; this._liveFor = want;
+      } else if (cams.some((c) => c.scrypted != null)) {
+        // Warm up the clip player out of sight (Scrypted's events page, no video) so the first clip starts fast.
+        this._layer(); this._parkLayer(); if (!this._clRoute) this._route('/detections');
+      }
+      if (host && cur && !clipMode && this._liveFor !== want) {
         this._liveFor = want;
         let card;
-        if (this._clip && cur.scrypted != null) {
-          // A recording: Scrypted's timeline page, lined up so only its video shows (see _alignClip).
-          card = document.createElement('div'); card.className = 'clipbox';
-          const f = document.createElement('iframe');
-          f.setAttribute('allow', 'autoplay; fullscreen');
-          const base = this._scryptedBase();
-          f.src = base + '/endpoint/@scrypted/nvr/public/#/timeline/' + cur.scrypted + '?playbackTime=' + this._clip;
-          card.appendChild(f); this._clipFrame = f;
-        } else if (cur.scrypted != null && customElements.get('scrypted-nvr-camera')) {
+        if (cur.scrypted != null && customElements.get('scrypted-nvr-camera')) {
           // Scrypted's own player: live video with audio; a tap opens its full player (timeline, speaker, talk).
           card = document.createElement('scrypted-nvr-camera');
           card.setConfig({ id: cur.scrypted, live: true, destination: 'low-resolution', imageClick: 'popup', videoClick: 'popup', theme: this._P() === PAL.day ? 'light' : 'dark', speakerOn: !!this._spk, microphoneOn: !!this._mic, style: 'width:100%; height:100%; aspect-ratio:16/9;' });
@@ -3339,7 +3380,7 @@ customElements.whenDefined('cast-music-panel').then(() => {
       clearInterval(this._poll); clearInterval(this._still);
       const host = this.shadowRoot && this.shadowRoot.getElementById('live');
       if (host) host.innerHTML = '';
-      this._live = null; this._liveFor = null; this._clipFrame = null;
+      this._live = null; this._liveFor = null;
     }
     // Where Scrypted is served through Home Assistant (the /api/scrypted/<token> address its web components load from).
     _scryptedBase() {
@@ -3365,15 +3406,18 @@ customElements.whenDefined('cast-music-panel').then(() => {
     }
     _tick() {
       const host = this.shadowRoot.getElementById('live'); if (!host) return;
-      const v = this._clipFrame ? this._alignClip() : findVideo(host); const ok = v && v.readyState >= 2 && v.videoWidth;
-      host.classList.toggle('on', !!ok);
+      const clipMode = !!(this._cl && this._cl.classList.contains('show'));
+      const v = clipMode ? this._alignClip() : findVideo(host);
+      const ok = v && v.readyState >= 2 && v.videoWidth && (!clipMode || Date.now() - this._clAt > 800);
+      if (clipMode) { this._cl.classList.toggle('ok', !!ok); this._placeLayer(); }
+      host.classList.toggle('on', !!ok && !clipMode);
       const dot = this.shadowRoot.getElementById('dot'); if (dot) dot.classList.toggle('on', !!ok);
       const msg = this.shadowRoot.getElementById('fmsg'); if (msg && ok) msg.style.display = 'none';
       const fp = this.shadowRoot.getElementById('fpic'); if (fp) fp.style.opacity = ok ? '0' : '1';
       if (!ok) { this._okAt = 0; return; }
       if (!this._okAt) this._okAt = Date.now();
       const cur = this._cams()[this._cur];
-      if (cur && !this._clipFrame && Date.now() - this._okAt > 3000 && (!this._grab || Date.now() - this._grab > 15000)) {
+      if (cur && !clipMode && Date.now() - this._okAt > 3000 && (!this._grab || Date.now() - this._grab > 15000)) {
         this._grab = Date.now();
         const url = toData(v, cur.rotate); if (url) { keep(cur.entity, url); this._paint(this._cur, url); }
       }
