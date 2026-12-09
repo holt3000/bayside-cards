@@ -3315,7 +3315,7 @@ customElements.whenDefined('cast-music-panel').then(() => {
           card = document.createElement('div'); card.className = 'clipbox';
           const f = document.createElement('iframe');
           f.setAttribute('allow', 'autoplay; fullscreen');
-          const base = (customElements.get('scrypted-nvr-camera') && this._scryptedBase()) || '';
+          const base = this._scryptedBase();
           f.src = base + '/endpoint/@scrypted/nvr/public/#/timeline/' + cur.scrypted + '?playbackTime=' + this._clip;
           card.appendChild(f); this._clipFrame = f;
         } else if (cur.scrypted != null && customElements.get('scrypted-nvr-camera')) {
