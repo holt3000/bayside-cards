@@ -907,7 +907,6 @@ class TvRemotePanel extends HTMLElement {
         <div class="ok"></div>
         <button class="pk tl" data-act="key" data-k="home" aria-label="Menu"><ha-icon icon="${kind === 'harmony' ? 'mdi:television' : 'mdi:home'}"></ha-icon></button>
         <button class="pk bl" data-act="key" data-k="back" aria-label="Back"><ha-icon icon="mdi:arrow-u-left-top"></ha-icon></button>
-        <span class="hint">${matchMedia('(hover: hover) and (pointer: fine)').matches ? 'Click edges · Arrow keys' : 'Swipe · Tap · Hold'}</span>
       </div>`;
 
     let vol = '';
