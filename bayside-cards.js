@@ -735,7 +735,23 @@ class TvRemotePanel extends HTMLElement {
   }
   set hass(h) { this._h = h; if (!this._pad && !this._drag) this._render(); }
   getCardSize() { return 14; }
-  disconnectedCallback() { this._pend(); }
+  disconnectedCallback() { this._pend(); if (this._kb) { window.removeEventListener('keydown', this._kb, true); this._kb = null; } }
+  connectedCallback() {
+    // On a computer: arrow keys move, Enter selects, Backspace goes back, H home — for the remote that's on screen
+    if (this._kb) return;
+    this._kb = (e) => {
+      const map = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'select', Backspace: 'back', h: 'home', H: 'home' };
+      const k = map[e.key]; if (!k || e.metaKey || e.ctrlKey || e.altKey) return;
+      const path = e.composedPath ? e.composedPath() : []; const t = path[0];
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return;
+      const pad = this.shadowRoot && this.shadowRoot.querySelector('[data-pad]');
+      if (!pad || pad.classList.contains('dis')) return;
+      const b = pad.getBoundingClientRect(); if (!b.width || !b.height || b.bottom < 0 || b.top > innerHeight) return;
+      e.preventDefault(); e.stopPropagation();
+      this._send(k); this._flash(k === 'select' ? '.ok' : `.ch[data-d="${k}"]`);
+    };
+    window.addEventListener('keydown', this._kb, true);
+  }
   _st(id) { return id && this._h && this._h.states[id]; }
   _call(d, s, data) { this._h.callService(d, s, data); }
   _esc(t) { return String(t == null ? '' : t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch])); }
@@ -891,7 +907,7 @@ class TvRemotePanel extends HTMLElement {
         <div class="ok"></div>
         <button class="pk tl" data-act="key" data-k="home" aria-label="Menu"><ha-icon icon="${kind === 'harmony' ? 'mdi:television' : 'mdi:home'}"></ha-icon></button>
         <button class="pk bl" data-act="key" data-k="back" aria-label="Back"><ha-icon icon="mdi:arrow-u-left-top"></ha-icon></button>
-        <span class="hint">Swipe · Tap · Hold</span>
+        <span class="hint">${matchMedia('(hover: hover) and (pointer: fine)').matches ? 'Click edges · Arrow keys' : 'Swipe · Tap · Hold'}</span>
       </div>`;
 
     let vol = '';
@@ -1094,7 +1110,16 @@ class TvRemotePanel extends HTMLElement {
     const pad = e.target.closest('[data-pad]'); if (!pad || e.target.closest('[data-act]')) return;
     e.preventDefault();
     try { pad.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-    this._pad = { x: e.clientX, y: e.clientY, t: Date.now(), dir: null, id: e.pointerId };
+    this._pad = { x: e.clientX, y: e.clientY, t: Date.now(), dir: null, id: e.pointerId, mouse: e.pointerType === 'mouse', el: pad };
+    // Mouse: press on an edge of the pad = that direction (hold to repeat); the middle = OK
+    if (e.pointerType === 'mouse') {
+      const b = pad.getBoundingClientRect(); const dx = e.clientX - (b.left + b.width / 2); const dy = e.clientY - (b.top + b.height / 2);
+      if (Math.hypot(dx, dy) > 44) {
+        const p = this._pad; p.dir = Math.abs(dx) / b.width > Math.abs(dy) / b.height ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+        const go = () => { this._send(p.dir); this._flash(`.ch[data-d="${p.dir}"]`); };
+        go(); p.hold = setTimeout(() => { p.rep = setInterval(go, 170); }, 480);
+      }
+    }
   }
   _pm(e) {
     const p = this._pad; if (!p || p.dir || e.pointerId !== p.id) return;
