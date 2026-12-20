@@ -3245,10 +3245,13 @@ customElements.whenDefined('cast-music-panel').then(() => {
     }
     _clipFromUrl() {
       const q = new URLSearchParams(location.search); const t = q.get('clip'); const cam = q.get('cam');
-      if (!t) return;
+      if (!t && !cam) return;
       q.delete('clip'); q.delete('cam'); const qs = q.toString();
       history.replaceState(history.state, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
-      this._playClip({ t, scrypted: cam || undefined });
+      if (t) { this._playClip({ t, scrypted: cam || undefined }); return; }
+      // ?cam=<Scrypted id> alone: open that camera's live view
+      const i = this._cams().findIndex((c) => String(c.scrypted) === String(cam));
+      if (i >= 0 && i !== this._cur) { this._stop(); this._cur = i; this._clip = null; this._key = null; this._render(); }
     }
     set hass(h) {
       const first = !this._h;
