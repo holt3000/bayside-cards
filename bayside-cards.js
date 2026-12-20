@@ -3292,7 +3292,8 @@ customElements.whenDefined('cast-music-panel').then(() => {
         .ab { width:34px; height:34px; background:rgba(0,0,0,.55); color:#fff; display:flex; align-items:center; justify-content:center; --mdc-icon-size:19px; backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
         .ab.on { background:var(--gold); color:#1e1e1e; }
         .msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#ddd; font-size:13px; font-weight:700; gap:8px; --mdc-icon-size:20px; z-index:1; }
-        .thumbs { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:12px; }
+        /* Every camera in one row (narrow screens use smaller gaps and labels so they all fit). */
+        .thumbs { display:grid; grid-template-columns:repeat(${cams.length}, minmax(0,1fr)); gap:8px; }
         .tl { position:relative; aspect-ratio:16/9; background:#111; overflow:hidden; cursor:pointer; outline:3px solid transparent; outline-offset:-3px; }
         .tl.cur { outline-color:var(--gold); box-shadow:4px 4px 0 var(--sh); }
         .tl .nm { position:absolute; left:0; right:0; bottom:0; z-index:2; padding:16px 9px 6px; background:linear-gradient(transparent, rgba(0,0,0,.65)); color:#fff; font-size:12.5px; font-weight:800; display:flex; align-items:center; gap:6px; }
@@ -3308,11 +3309,16 @@ customElements.whenDefined('cast-music-panel').then(() => {
         .cl.ok .m { display:none; }
         .chip i.clip { background:var(--gold); box-shadow:0 0 0 3px rgba(232,184,79,.3); }
         .golive { width:auto; padding:0 12px; gap:6px; font-size:12.5px; font-weight:800; letter-spacing:.04em; --mdc-icon-size:16px; }
+        @container (max-width: 520px) {
+          .tl .nm { padding:12px 5px 4px; font-size:10px; gap:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+          .tl .nm i { width:5px; height:5px; flex:none; }
+          .tl.cur { box-shadow:3px 3px 0 var(--sh); }
+        }
         @container (min-width: 760px) {
-          .thumbs { grid-template-columns:repeat(4, minmax(0,1fr)); }
-          /* Wide screens (iPad): size the live view so it plus the row of tiles fits the screen height. A tile row is
-             about 14% of the width tall (4 tiles at 16:9 plus gaps). */
-          .feat { width:min(100%, calc((100dvh - ${Number(this._c.chrome) || 190}px - 14px - 14cqw) * 16 / 9)); justify-self:center; }
+          .thumbs { gap:12px; }
+          /* Wide screens (iPad): size the live view so it plus the row of tiles fits the screen height. The tile row is
+             one tile tall: (width minus gaps) / number of cameras, at 16:9. */
+          .feat { width:min(100%, calc((100dvh - ${Number(this._c.chrome) || 190}px - 14px - (100cqw - ${(cams.length - 1) * 12}px) / ${cams.length} * 9 / 16) * 16 / 9)); justify-self:center; }
         }
       </style>
       <div class="lay">
