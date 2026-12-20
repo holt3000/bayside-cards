@@ -3185,7 +3185,7 @@ customElements.whenDefined('cast-music-panel').then(() => {
 // faster still-image camera entity), rotate (180 for an upside-down camera), light (a light to toggle from the view),
 // scrypted (Scrypted NVR card id: plays the live view in Scrypted's player, with audio; tap it for the full player
 // with talk) }]. A garage alert or a tap on a recent-activity clip can play a recording in the big view: open the
-// dashboard with ?clip=<ms> (Scrypted cameras), or send window event 'bayside-clip' { t, scrypted }. A Live button
+// dashboard with ?clip=<ms>[&cam=<Scrypted id>] (Scrypted cameras), or send window event 'bayside-clip' { t, scrypted }. A Live button
 // goes back to the live view. Optional chrome (px, default 190): the height the pop-up's title and padding take up, used to shrink
 // the live view on wide screens so it and all the camera tiles fit without scrolling.
 (() => {
@@ -3244,11 +3244,11 @@ customElements.whenDefined('cast-music-panel').then(() => {
       if (t) window.dispatchEvent(new CustomEvent('bayside-clip-shown', { detail: { t } }));
     }
     _clipFromUrl() {
-      const q = new URLSearchParams(location.search); const t = q.get('clip');
+      const q = new URLSearchParams(location.search); const t = q.get('clip'); const cam = q.get('cam');
       if (!t) return;
-      q.delete('clip'); const qs = q.toString();
+      q.delete('clip'); q.delete('cam'); const qs = q.toString();
       history.replaceState(history.state, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
-      this._playClip({ t });
+      this._playClip({ t, scrypted: cam || undefined });
     }
     set hass(h) {
       const first = !this._h;
