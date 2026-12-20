@@ -3309,10 +3309,16 @@ customElements.whenDefined('cast-music-panel').then(() => {
         .cl.ok .m { display:none; }
         .chip i.clip { background:var(--gold); box-shadow:0 0 0 3px rgba(232,184,79,.3); }
         .golive { width:auto; padding:0 12px; gap:6px; font-size:12.5px; font-weight:800; letter-spacing:.04em; --mdc-icon-size:16px; }
+        /* Phones: a list, one camera per line, with a small preview on the left. */
         @container (max-width: 520px) {
-          .tl .nm { padding:12px 5px 4px; font-size:10px; gap:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-          .tl .nm i { width:5px; height:5px; flex:none; }
+          .thumbs { grid-template-columns:1fr; gap:8px; }
+          .tl { aspect-ratio:auto; display:flex; align-items:center; height:62px; background:var(--tile); outline-width:2px; outline-offset:-2px; }
+          .tl .pic { position:relative; inset:auto; flex:none; width:110px; height:62px; }
+          .tl .ic { right:auto; width:110px; }
+          .tl .nm { position:static; flex:1; min-width:0; padding:0 14px; background:none; color:inherit; font-size:14.5px; gap:8px; }
+          .tl .nm i { flex:none; }
           .tl.cur { box-shadow:3px 3px 0 var(--sh); }
+          .tl.off .nm { color:var(--muted); }
         }
         @container (min-width: 760px) {
           .thumbs { gap:12px; }
