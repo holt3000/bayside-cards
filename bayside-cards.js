@@ -1046,6 +1046,14 @@ class TvRemotePanel extends HTMLElement {
   _select(entity, option) { this._call('input_select', 'select_option', { entity_id: entity, option }); }
   _power(r) {
     const s = this._roomState(r);
+    // Google TVs: switch the TV itself (the app dropdown can already say "Off" while the TV is on, and picking
+    // the same option again does nothing). The sync automation then updates the dropdown.
+    if ((r.kind || 'google') === 'google' && r.remote) {
+      if (s.on) { this._call('remote', 'turn_off', { entity_id: r.remote }); return; }
+      this._call('remote', 'turn_on', { entity_id: r.remote });
+      if (r.select && r.power_on && r.power_on !== 'Home') this._select(r.select, r.power_on);
+      return;
+    }
     if (s.on) this._select(r.select, 'Off');
     else this._select(r.select, r.power_on || ((r.kind || 'google') === 'google' ? 'Home' : 'Off'));
   }
