@@ -934,6 +934,7 @@ class TvRemotePanel extends HTMLElement {
     const head = `<div class="hdr">
         <button class="gb" data-act="nav" data-path="${this._esc(idx)}" aria-label="All TVs"><ha-icon icon="mdi:view-grid"></ha-icon></button>
         <div class="hl"><div class="h1">${this._esc(c.name)}</div></div>
+        ${c.input ? `<button class="inp" data-act="input" aria-label="Switch to ${this._esc(c.input.name || 'input')}"><ha-icon icon="${this._esc(c.input.icon || 'mdi:hdmi-port')}"></ha-icon><span>${this._esc(c.input.name || 'Input')}</span></button>` : ''}
         ${np ? '' : power}</div>`;
 
     return `${head}${warn}${np}${srcs}${appsBlock}${pad}${vol}`;
@@ -964,6 +965,9 @@ class TvRemotePanel extends HTMLElement {
       .h1 { font-size:30px; font-weight:800; letter-spacing:-.02em; line-height:1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .st { margin-top:3px; font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); display:flex; align-items:center; gap:7px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .np .pw { width:44px; height:44px; margin-left:4px; --mdc-icon-size:24px; box-shadow:3px 3px 0 var(--sh); }
+      .inp { margin-left:auto; height:40px; padding:0 14px 0 11px; display:flex; align-items:center; gap:7px; background:var(--tile); color:var(--text); font-size:13px; font-weight:800; --mdc-icon-size:20px; flex:0 0 auto; transition:transform .1s, background .15s; }
+      .inp:active, .inp.hit { transform:scale(.95); background:var(--gold); color:#1e1e1e; }
+      .inp + .pw { margin-left:8px; }
       .pw { margin-left:auto; width:48px; height:48px; border-radius:50%; background:var(--tile); display:flex; align-items:center; justify-content:center; --mdc-icon-size:26px; flex:0 0 auto; transition:transform .1s; }
       .pw.on { background:var(--red); color:#fff; box-shadow:4px 4px 0 var(--sh); transform:translate(-2px,-2px); }
       .pw:active { transform:scale(.94); }
@@ -1075,6 +1079,12 @@ class TvRemotePanel extends HTMLElement {
     }
     if (act === 'nav') return this._nav(el.dataset.path);
     if (act === 'power') return this._power(c);
+    // Input button: switch the TV itself to the input this room's streamer is on (e.g. the Frame to HDMI 1)
+    if (act === 'input' && c.input) {
+      const i = c.input; const [dom, svc] = (i.action || 'remote.send_command').split('.');
+      this._call(dom, svc, Object.assign({ entity_id: i.entity }, i.data || (i.command ? { command: i.command } : {})));
+      el.classList.add('hit'); setTimeout(() => el.classList.remove('hit'), 400); return;
+    }
     if (act === 'src') return this._select(c.select, el.dataset.opt);
     if (act === 'key') return this._send(el.dataset.k);
     if (act === 'app') {
